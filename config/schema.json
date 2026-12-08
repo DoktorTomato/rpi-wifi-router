@@ -1,75 +1,165 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Router configuration schema",
-  "description": "Draft contract between the Web UI/API and the config manager.",
+  "title": "Router configuration",
+  "description": "Structure only. Cross-field rules are in manager/rules.py.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "mode", "wan", "lan", "wifi", "nat"],
+  "required": ["schema_version", "active_mode", "shared", "profiles"],
   "properties": {
     "schema_version": { "const": 1 },
-    "mode": { "enum": ["router"] },
-    "wan": {
+    "active_mode": { "enum": ["router", "bridge", "station"] },
+    "shared": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["interface", "method"],
+      "required": ["hostname", "country", "confirm_timeout"],
       "properties": {
-        "interface": { "$ref": "#/definitions/ifname" },
-        "method": { "enum": ["dhcp"] }
-      }
-    },
-    "lan": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["interface", "address", "prefix", "dhcp", "dns"],
-      "properties": {
-        "interface": { "$ref": "#/definitions/ifname" },
-        "address": { "$ref": "#/definitions/ipv4" },
-        "prefix": { "type": "integer", "minimum": 16, "maximum": 30 },
-        "dhcp": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["enabled", "range_start", "range_end", "lease_time"],
-          "properties": {
-            "enabled": { "type": "boolean" },
-            "range_start": { "$ref": "#/definitions/ipv4" },
-            "range_end": { "$ref": "#/definitions/ipv4" },
-            "lease_time": { "type": "string", "pattern": "^[1-9][0-9]{0,3}[smhd]$" }
-          }
-        },
-        "dns": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["cache_size"],
-          "properties": {
-            "cache_size": { "type": "integer", "minimum": 0, "maximum": 10000 }
-          }
-        }
-      }
-    },
-    "wifi": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["ssid", "country", "band", "channel", "security", "passphrase"],
-      "properties": {
-        "ssid": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+        "hostname": { "$ref": "#/definitions/hostname" },
         "country": { "type": "string", "pattern": "^[A-Z]{2}$" },
-        "band": { "enum": ["2.4"] },
-        "channel": { "type": "integer", "minimum": 1, "maximum": 13 },
-        "security": { "enum": ["wpa2-psk"] },
-        "passphrase": { "type": "string", "minLength": 8, "maxLength": 63, "pattern": "^[\\u0020-\\u007e]+$" }
+        "confirm_timeout": { "type": "integer", "minimum": 30, "maximum": 600 }
       }
     },
-    "nat": {
+    "profiles": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled"],
+      "required": ["router", "bridge", "station"],
       "properties": {
-        "enabled": { "type": "boolean" }
+        "router": { "$ref": "#/definitions/router" },
+        "bridge": { "$ref": "#/definitions/bridge" },
+        "station": { "type": "object", "additionalProperties": false }
       }
     }
   },
   "definitions": {
-    "ifname": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,14}$", "$comment": "Linux limit is 15 characters. The dot allows VLAN names such as eth0.20 (an IoT-segment option)." },
-    "ipv4": { "type": "string", "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" }
+    "ipv4": { "type": "string", "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" },
+    "prefix": { "type": "integer", "minimum": 16, "maximum": 30 },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "hostname": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" },
+    "wifi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ssid", "passphrase", "band", "channel", "security"],
+      "properties": {
+        "ssid": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "passphrase": { "type": "string", "minLength": 8, "maxLength": 63, "pattern": "^[\\u0020-\\u007e]+$" },
+        "band": { "enum": ["2.4", "5"] },
+        "channel": { "type": "integer", "minimum": 1, "maximum": 196 },
+        "security": { "enum": ["wpa2-psk"] }
+      }
+    },
+    "router": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["wan", "lan", "wifi", "nat", "port_forwards", "wan_ssh", "iot"],
+      "properties": {
+        "wan": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["method"],
+          "properties": {
+            "method": { "enum": ["dhcp", "static"] },
+            "address": { "$ref": "#/definitions/ipv4" },
+            "prefix": { "$ref": "#/definitions/prefix" },
+            "gateway": { "$ref": "#/definitions/ipv4" }
+          },
+          "if": { "properties": { "method": { "const": "static" } } },
+          "then": { "required": ["address", "prefix", "gateway"] }
+        },
+        "lan": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["address", "prefix", "dhcp", "dns"],
+          "properties": {
+            "address": { "$ref": "#/definitions/ipv4" },
+            "prefix": { "$ref": "#/definitions/prefix" },
+            "dhcp": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "range_start", "range_end", "lease_time", "reservations"],
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "range_start": { "$ref": "#/definitions/ipv4" },
+                "range_end": { "$ref": "#/definitions/ipv4" },
+                "lease_time": { "type": "string", "pattern": "^[1-9][0-9]{0,3}[smhd]$" },
+                "reservations": {
+                  "type": "array",
+                  "maxItems": 128,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["mac", "ip"],
+                    "properties": {
+                      "mac": { "type": "string", "pattern": "^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$" },
+                      "ip": { "$ref": "#/definitions/ipv4" },
+                      "hostname": { "$ref": "#/definitions/hostname" }
+                    }
+                  }
+                }
+              }
+            },
+            "dns": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cache_size", "upstreams"],
+              "properties": {
+                "cache_size": { "type": "integer", "minimum": 0, "maximum": 10000 },
+                "upstreams": { "type": "array", "maxItems": 4, "items": { "$ref": "#/definitions/ipv4" } }
+              }
+            }
+          }
+        },
+        "wifi": { "$ref": "#/definitions/wifi" },
+        "nat": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": { "enabled": { "type": "boolean" } }
+        },
+        "port_forwards": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["protocol", "external_port", "internal_ip"],
+            "properties": {
+              "protocol": { "enum": ["tcp", "udp"] },
+              "external_port": { "$ref": "#/definitions/port" },
+              "external_port_end": { "$ref": "#/definitions/port" },
+              "internal_ip": { "$ref": "#/definitions/ipv4" },
+              "internal_port": { "$ref": "#/definitions/port" }
+            }
+          }
+        },
+        "wan_ssh": { "type": "boolean" },
+        "iot": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": { "enabled": { "const": false } }
+        }
+      }
+    },
+    "bridge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["management", "wifi"],
+      "properties": {
+        "management": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["method"],
+          "properties": {
+            "method": { "enum": ["dhcp", "static"] },
+            "address": { "$ref": "#/definitions/ipv4" },
+            "prefix": { "$ref": "#/definitions/prefix" },
+            "gateway": { "$ref": "#/definitions/ipv4" },
+            "dns": { "type": "array", "maxItems": 4, "items": { "$ref": "#/definitions/ipv4" } }
+          },
+          "if": { "properties": { "method": { "const": "static" } } },
+          "then": { "required": ["address", "prefix"] }
+        },
+        "wifi": { "$ref": "#/definitions/wifi" }
+      }
+    }
   }
 }
