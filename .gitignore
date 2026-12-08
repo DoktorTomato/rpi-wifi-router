@@ -1,0 +1,5 @@
+config/local.json
+.venv/
+build/out/
+__pycache__/
+.pytest_cache/
