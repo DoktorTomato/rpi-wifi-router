@@ -12,6 +12,7 @@ from .render import Rendered, render
 LAN_ADDRESS_DROPIN = "/etc/systemd/system/hostapd.service.d/lan-ip.conf"
 
 # Execution order and what "apply a change" means for each service.
+# "enable" is enable + restart, "disable" is stop + disable.
 # dnsmasq must be restarted: SIGHUP does not reread its config file.
 ORDER = (
     ("systemd", "daemon-reload"),
@@ -23,6 +24,9 @@ ORDER = (
     ("dnsmasq", "restart"),
     ("nftables", "reload"),
 )
+
+
+UNITS = ("hostapd", "dnsmasq", "nftables")  # have to be enabled to start at boot
 
 
 @dataclass(frozen=True)
@@ -83,13 +87,18 @@ def make_plan(doc: dict, applied: Mapping[str, str], previous: Optional[dict] = 
         services.add("lan-address")  # the address it added would stay on wlan0
 
     running = {BY_PATH[f.path].service for f in files} | {"systemd", "lan-address"}
-    actions = tuple(
-        Action(service, verb if service in running else "disable")
-        for service, verb in ORDER
-        if service in services
-    )
+    installed = {BY_PATH[p].service for p in applied if p in BY_PATH}
+
+    def action(service: str, verb: str) -> Action:
+        if service not in running:
+            return Action(service, "disable")
+        if service in UNITS and service not in installed:
+            return Action(service, "enable")
+        return Action(service, verb)
+
+    actions = tuple(action(service, verb) for service, verb in ORDER if service in services)
     changed = bool(write or remove)
-    restarts_ap = Action("hostapd", "restart") in actions
+    restarts_ap = any(a.service == "hostapd" for a in actions)
     return Plan(
         write=write,
         remove=remove,

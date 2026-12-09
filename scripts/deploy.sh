@@ -53,5 +53,6 @@ EOF
 )
 # tar reads the files from stdin; the script travels as an argument, quoted by printf %q.
 # --no-xattrs: keep macOS file metadata out of the archive (GNU tar on the Pi warns about it).
-COPYFILE_DISABLE=1 tar --no-xattrs -C build/out -cf - etc |
+# The hostname is not deployed: changing it also needs /etc/hosts.
+COPYFILE_DISABLE=1 tar --no-xattrs --exclude=etc/hostname -C build/out -cf - etc |
   ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" "sudo bash -c $(printf %q "$REMOTE")"

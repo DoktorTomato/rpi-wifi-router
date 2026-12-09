@@ -77,6 +77,10 @@ def test_switching_to_bridge():
     ]
 
 
+def test_switching_back_to_router_enables_dnsmasq():
+    assert ("dnsmasq", "enable") in actions(change(DEFAULT, bridge()))
+
+
 def test_hostname_is_risky_only_in_bridge_mode():
     rename = {"shared": {"hostname": "other"}}
     assert change(patched(rename)).risky == ()
@@ -89,6 +93,8 @@ def test_first_apply():
     plan = make_plan(DEFAULT, {})
     assert len(plan.write) == len(render(DEFAULT))
     assert plan.risky == ("no previous configuration",)
+    for unit in ("hostapd", "dnsmasq", "nftables"):
+        assert (unit, "enable") in actions(plan)
 
 
 def test_unknown_installed_file_is_removed_without_actions():
