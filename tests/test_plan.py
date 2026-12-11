@@ -1,0 +1,108 @@
+import pytest
+
+from conftest import DEFAULT, bridge, patched, router
+from manager.plan import Action, hashes, make_plan
+from manager.render import render
+
+STATIC_WAN = {"method": "static", "address": "203.0.113.10", "prefix": 24, "gateway": "203.0.113.1"}
+STATIC = router(wan=STATIC_WAN, lan={"dns": {"upstreams": ["1.1.1.1"]}})
+
+
+def change(new, old=DEFAULT):
+    return make_plan(new, hashes(render(old)), old)
+
+
+def actions(plan):
+    return [(a.service, a.verb) for a in plan.actions]
+
+
+def test_nothing_changed():
+    plan = change(DEFAULT)
+    assert plan.empty and plan.actions == () and plan.risky == ()
+
+
+def test_editing_an_inactive_profile_does_nothing():
+    plan = change(patched({"profiles": {"bridge": {"wifi": {"channel": 11}}}}))
+    assert plan.empty and plan.risky == ()
+
+
+@pytest.mark.parametrize("new, service, verb, risky", [
+    (router(port_forwards=[{"protocol": "tcp", "external_port": 80, "internal_ip": "192.168.10.20"}]),
+     "nftables", "reload", ()),
+    (router(wan_ssh=True), "nftables", "reload", ("wan_ssh",)),
+    (router(lan={"dhcp": {"lease_time": "1h"}}), "dnsmasq", "restart", ()),
+    (router(lan={"dns": {"upstreams": ["9.9.9.9"]}}), "dnsmasq", "restart", ()),
+    (router(wifi={"ssid": "other"}), "hostapd", "restart", ("wifi",)),
+])
+def test_only_the_affected_service_is_touched(new, service, verb, risky):
+    plan = change(new)
+    assert actions(plan) == [(service, verb)]
+    assert plan.risky == risky
+
+
+def test_lan_address_change():
+    new = router(lan={
+        "address": "192.168.20.1",
+        "dhcp": {"range_start": "192.168.20.50", "range_end": "192.168.20.150"},
+    })
+    plan = change(new)
+    assert actions(plan) == [("systemd", "daemon-reload"), ("hostapd", "restart"), ("dnsmasq", "restart")]
+    assert plan.risky == ("lan",)
+
+
+def test_wan_change_is_risky():
+    plan = change(STATIC)
+    assert Action("networkmanager", "reload") in plan.actions
+    assert plan.risky == ("wan",)
+
+
+def test_dns_upstreams_are_not_risky_with_a_static_wan():
+    new = router(wan=STATIC_WAN, lan={"dns": {"upstreams": ["9.9.9.9"]}})
+    assert change(new, STATIC).risky == ()
+
+
+def test_switching_to_bridge():
+    plan = change(bridge())
+    assert plan.risky == ("mode",)
+    assert "/etc/dnsmasq.d/router.conf" in plan.remove
+    assert "/etc/NetworkManager/system-connections/router-wan.nmconnection" in plan.remove
+    assert actions(plan) == [
+        ("systemd", "daemon-reload"),
+        ("networkmanager", "reload"),
+        ("sysctl", "apply"),
+        ("lan-address", "flush"),
+        ("hostapd", "restart"),
+        ("dnsmasq", "disable"),
+        ("nftables", "reload"),
+    ]
+
+
+def test_switching_back_to_router_enables_dnsmasq():
+    assert ("dnsmasq", "enable") in actions(change(DEFAULT, bridge()))
+
+
+def test_hostname_is_risky_only_in_bridge_mode():
+    rename = {"shared": {"hostname": "other"}}
+    assert change(patched(rename)).risky == ()
+    old = bridge()
+    new = dict(old, shared=dict(old["shared"], hostname="other"))
+    assert change(new, old).risky == ("hostname",)
+
+
+def test_first_apply():
+    plan = make_plan(DEFAULT, {})
+    assert len(plan.write) == len(render(DEFAULT))
+    assert plan.risky == ("no previous configuration",)
+    for unit in ("hostapd", "dnsmasq", "nftables"):
+        assert (unit, "enable") in actions(plan)
+
+
+def test_unknown_installed_file_is_removed_without_actions():
+    applied = dict(hashes(render(DEFAULT)), **{"/etc/old.conf": "0"})
+    plan = make_plan(DEFAULT, applied, DEFAULT)
+    assert plan.remove == ("/etc/old.conf",) and plan.actions == ()
+
+
+def test_dfs_channel_delays_the_confirm_timer():
+    assert change(router(wifi={"band": "5", "channel": 52})).waits_for_dfs
+    assert not change(router(wifi={"band": "5", "channel": 36})).waits_for_dfs

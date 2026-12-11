@@ -1,32 +1,48 @@
 {
   "schema_version": 1,
-  "mode": "router",
-  "wan": {
-    "interface": "eth0",
-    "method": "dhcp"
-  },
-  "lan": {
-    "interface": "wlan0",
-    "address": "192.168.10.1",
-    "prefix": 24,
-    "dhcp": {
-      "enabled": true,
-      "range_start": "192.168.10.50",
-      "range_end": "192.168.10.150",
-      "lease_time": "12h"
-    },
-    "dns": {
-      "cache_size": 1000
-    }
-  },
-  "wifi": {
-    "ssid": "RPi-Router",
+  "active_mode": "router",
+  "shared": {
+    "hostname": "rpi-router",
     "country": "UA",
-    "band": "2.4",
-    "channel": 6,
-    "security": "wpa2-psk"
+    "confirm_timeout": 60
   },
-  "nat": {
-    "enabled": true
+  "profiles": {
+    "router": {
+      "wan": { "method": "dhcp" },
+      "lan": {
+        "address": "192.168.10.1",
+        "prefix": 24,
+        "dhcp": {
+          "enabled": true,
+          "range_start": "192.168.10.50",
+          "range_end": "192.168.10.150",
+          "lease_time": "12h",
+          "reservations": []
+        },
+        "dns": { "cache_size": 1000, "upstreams": [] }
+      },
+      "wifi": {
+        "ssid": "RPi-Router-Setup",
+        "passphrase": "rpi-router-setup",
+        "band": "2.4",
+        "channel": 6,
+        "security": "wpa2-psk"
+      },
+      "nat": { "enabled": true },
+      "port_forwards": [],
+      "wan_ssh": false,
+      "iot": { "enabled": false }
+    },
+    "bridge": {
+      "management": { "method": "dhcp" },
+      "wifi": {
+        "ssid": "RPi-Router-Setup",
+        "passphrase": "rpi-router-setup",
+        "band": "2.4",
+        "channel": 6,
+        "security": "wpa2-psk"
+      }
+    },
+    "station": {}
   }
 }
