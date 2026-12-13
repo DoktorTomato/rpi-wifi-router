@@ -1,256 +1,167 @@
-# Config Manager IPC API (`manager/`)
+# Config Manager IPC API
 
-Контракт локального API між привілейованим демоном `manager` (`root`) та непривілейованим Web UI бекендом (**FastAPI**, користувач `router-web`).
+## Overview
 
-## 1. Транспорт і шляхи
+The Config Manager runs as a privileged (`root`) background daemon that owns all router configuration, service files, and OS-level network state. Unprivileged clients — primarily the Web UI backend (FastAPI, running under `router-web`) and the CLI — communicate with it over a local Unix domain socket.
 
-- **Протокол:** JSON-RPC 2.0, **NDJSON** (один JSON-об'єкт на рядок `\n`) поверх Unix domain socket.
-- **Авторизація:** права сокета `root:router-web 0660`. Логін і сесії користувачів — зона відповідальності Web UI бекенду.
+### Transport & Paths
 
-| Ресурс | Дефолт на RPi | Env-змінна |
+- **Protocol:** JSON-RPC 2.0, newline-delimited JSON (one request/response per line).
+- **Authorization:** enforced by Unix socket permissions (`root:router-web`, mode `0660`). User authentication and sessions belong to the Web UI backend.
+- **Python client:** `manager.client.ManagerClient` provides an async wrapper around every method below, opening a fresh local socket per call so read-only calls (`status.get`, `config.validate`) run concurrently with an in-flight `config.apply`.
+
+| Resource | Default (Raspberry Pi) | Environment Override |
 |---|---|---|
-| Unix-сокет | `/run/rpi-router/manager.sock` | `RPI_ROUTER_SOCKET` |
-| SQLite БД | `/var/lib/rpi-router/state.db` | `RPI_ROUTER_DB` |
+| Unix socket | `/run/rpi-router/manager.sock` | `RPI_ROUTER_SOCKET` |
+| SQLite database | `/var/lib/rpi-router/state.db` | `RPI_ROUTER_DB` |
 | Factory reset flag | `/boot/firmware/factory-reset` | `RPI_ROUTER_RESET_FLAG` |
-| Локальна тека (dev) | `--state-dir <dir>` | `RPI_ROUTER_STATE_DIR` |
+| Local dev directory | `--state-dir <path>` | `RPI_ROUTER_STATE_DIR` |
 
-Запуск демона на RPi:
-```bash
-python -m manager serve --boot
-```
+### Core Rules
 
-Локальний запуск із fake-адаптером (для розробки/перевірки без Pi):
-```bash
-python -m manager --state-dir ./var --tcp 127.0.0.1:8765 serve --boot --fake
-```
+- **Secrets:** Wi-Fi passphrases are stored only in the root-owned SQLite database (`0600`) and are never returned by the API. Read endpoints replace `passphrase` with `"psk_set": true`.
+- **Patching:** `config.validate` and `config.apply` accept a JSON Merge Patch (RFC 7386) by default. Omitting `passphrase` keeps the stored secret; passing `replace: true` replaces the entire document while still preserving omitted passphrases.
+- **Concurrency:** Read-only endpoints run concurrently. Mutating endpoints (`apply`, `confirm`, `rollback`, `reset`, `history.rollback`) are mutually exclusive — concurrent mutations fail immediately with `BUSY`.
+- **Commit-confirm:** Changes affecting the management path (`active_mode`, Wi-Fi, LAN IP/subnet, WAN, `wan_ssh`, bridge management, or bridge hostname) enter `pending_confirm` for `shared.confirm_timeout` seconds (default `60`). If not confirmed in time, the daemon automatically rolls back to the previous snapshot. On DFS Wi-Fi channels, the confirm timer starts only after the AP becomes operational.
 
-## 2. Використання з FastAPI (`ManagerClient`)
+---
 
-`manager.client.ManagerClient` — асинхронний клієнт без додаткових залежностей. Кожен виклик відкриває власне локальне з'єднання, тому `status()` і `validate()` виконуються паралельно з тривалим `apply()`, а рестарт демона не ламає FastAPI.
+## API Endpoints (JSON-RPC Methods)
 
-```python
-from fastapi import FastAPI, HTTPException
-from manager.client import ManagerClient
-from manager.errors import (
-    ApplyError,
-    BusyError,
-    InvalidTokenError,
-    NoPendingConfirmError,
-    NotFoundError,
-    PendingConfirmError,
-    ValidationError,
-)
+### Configuration
 
-app = FastAPI()
-manager = ManagerClient()  # бере /run/rpi-router/manager.sock або RPI_ROUTER_SOCKET
+#### `config.get` (`client.get_config()`)
+Returns the currently active configuration (with secrets masked) and setup wizard status.
+- **Parameters:** none.
+- **Returns:**
+  - `version` (int) — active snapshot ID.
+  - `config` (object) — masked config document (`schema_version`, `active_mode`, `shared`, `profiles`).
+  - `setup_completed` (bool) — whether Quick Setup Wizard has been completed.
+  - `using_default_passphrase` (bool) — whether the active profile still uses the factory default passphrase.
+  - `needs_setup` (bool) — `true` if setup is incomplete or the default passphrase is still in use.
 
-@app.get("/api/status")
-async def get_status():
-    return await manager.status()
+#### `config.validate` (`client.validate(patch, replace=False)`)
+Dry-validates a patch or replacement document against the JSON Schema, semantic rules, and hardware capabilities without modifying state.
+- **Parameters:**
+  - `patch` (object, required) — JSON Merge Patch or full document.
+  - `replace` (bool, optional, default `false`) — treat `patch` as a full replacement.
+- **Returns:**
+  - `valid` (bool) — whether the resulting config can be applied.
+  - `problems` (list of `{path, message}`) — validation errors (never quotes secret values).
+  - `changed` (bool) — whether any managed system file would change.
+  - `risky` (list of strings) — risky categories that would trigger commit-confirm (e.g. `["mode"]`, `["wifi"]`).
+  - `waits_for_dfs` (bool) — whether applying would wait for DFS radar detection before starting the confirm timer.
 
-@app.get("/api/capabilities")
-async def get_capabilities(country: str | None = None):
-    return await manager.capabilities(country=country)
+#### `config.apply` (`client.apply(patch, replace=False, complete_setup=False, actor=None, reason=None)`)
+Validates, dry-checks (`nft -c`, `dnsmasq --test`), installs files, restarts only affected services, and runs a local health check. Blocks until apply and health check finish. Fails with `PENDING_CONFIRM` if another risky change is awaiting confirmation.
+- **Parameters:**
+  - `patch` (object, required) — JSON Merge Patch or full document.
+  - `replace` (bool, optional, default `false`) — full document replacement.
+  - `complete_setup` (bool, optional, default `false`) — marks `setup_completed = true` (reverted if rolled back).
+  - `actor` (string, optional) — initiator recorded in snapshot metadata and audit log (e.g. `"webui:admin"`).
+  - `reason` (string, optional) — human-readable note for history and audit log.
+- **Returns:**
+  - `status` — `"no_changes"`, `"committed"`, or `"pending_confirm"`.
+  - `version` (int) — resulting snapshot ID.
+  - `risky` (list of strings) — triggered risk categories.
+  - `waits_for_dfs` (bool).
+  - `confirm_token` (string or null) — token required by `config.confirm` when `pending_confirm`.
+  - `expires_at` (ISO-8601 UTC string or null) — automatic rollback deadline.
+  - `remaining_seconds` (int or null) — seconds left to confirm.
 
-@app.get("/api/config")
-async def get_config():
-    return await manager.get_config()
+#### `config.confirm` (`client.confirm(token, actor=None)`)
+Confirms a pending risky change, cancels the rollback timer, and promotes the new snapshot to `last_known_good`.
+- **Parameters:**
+  - `token` (string, required) — token returned by `config.apply` or `status.get`.
+  - `actor` (string, optional) — recorded in audit log.
+- **Returns:** `status` (`"committed"`), `version` (int).
 
-@app.post("/api/config/validate")
-async def validate_config(patch: dict, replace: bool = False):
-    return await manager.validate(patch, replace=replace)
+#### `config.rollback` (`client.rollback(actor=None, reason=None)`)
+Immediately reverts an active `pending_confirm` change without waiting for the timer to expire. Restores files, services, and previous `setup_completed` state.
+- **Parameters:** `actor` (string, optional), `reason` (string, optional).
+- **Returns:** `status` (`"rolled_back"`), `version` (int, restored snapshot ID).
 
-@app.post("/api/config/apply")
-async def apply_config(patch: dict, complete_setup: bool = False):
-    try:
-        return await manager.apply(
-            patch,
-            complete_setup=complete_setup,
-            actor="webui:admin",
-        )
-    except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=[p.to_dict() for p in exc.problems])
-    except (BusyError, PendingConfirmError) as exc:
-        raise HTTPException(status_code=409, detail=exc.to_rpc_error())
-    except ApplyError as exc:
-        raise HTTPException(status_code=500, detail=exc.to_rpc_error())
+#### `config.reset` (`client.reset(actor=None, reason=None)`)
+Performs an immediate factory reset to `config/default.json` without commit-confirm. Cancels any active `pending_confirm`, resets `setup_completed` to `false`, and sets the new default snapshot as `last_known_good`.
+- **Parameters:** `actor` (string, optional), `reason` (string, optional).
+- **Returns:** `status` (`"reset"`), `version` (int).
 
-@app.post("/api/config/confirm")
-async def confirm_config(token: str):
-    try:
-        return await manager.confirm(token, actor="webui:admin")
-    except (NoPendingConfirmError, InvalidTokenError) as exc:
-        raise HTTPException(status_code=409, detail=exc.to_rpc_error())
-```
+---
 
-## 3. Секрети та JSON Merge Patch
+### History & Audit
 
-- `config.get` та `history.get` **ніколи** не повертають `wifi.passphrase` — натомість у кожному `profiles.<mode>.wifi` повертається `"psk_set": true`.
-- `config.validate` та `config.apply` за замовчуванням приймають **JSON Merge Patch (RFC 7386)**:
-  - Якщо `passphrase` не передано в патчі — зберігається поточний пароль із БД.
-  - Якщо клієнт випадково повернув `"psk_set": true` у патчі чи при `replace: true` — маркер ігнорується автоматично.
-  - Щоб змінити пароль, передайте нове поле `"passphrase": "..."` (8–63 ASCII-символи).
+#### `history.list` (`client.list_history(limit=10)`)
+Lists stored configuration snapshots (newest first). Retention keeps the latest 10 snapshots and never prunes `current`, `last_known_good`, or snapshots referenced by `pending_confirm`.
+- **Parameters:** `limit` (int, optional, default `10`, range `1–100`).
+- **Returns:** `snapshots` — list of `{id, created_at, active_mode, is_current, is_lkg, actor, reason}`.
 
-## 4. Методи JSON-RPC 2.0
+#### `history.get` (`client.get_history(snapshot_id)`)
+Returns metadata and the masked configuration document for a specific snapshot.
+- **Parameters:** `id` (int, required).
+- **Returns:** `{id, created_at, active_mode, is_current, is_lkg, actor, reason, config}`.
 
-### `config.get`
-Параметри: `{}` (або без `params`).
+#### `history.rollback` (`client.rollback_history(snapshot_id, actor=None, reason=None)`)
+Restores a historical snapshot (including its stored passphrases from SQLite) through the normal `config.apply` pipeline. Risky rollbacks require commit-confirm just like any other risky change.
+- **Parameters:** `id` (int, required), `actor` (string, optional), `reason` (string, optional).
+- **Returns:** same structure as `config.apply`.
 
-Відповідь:
-```json
-{
-  "version": 1,
-  "config": { "schema_version": 1, "active_mode": "router", "shared": {}, "profiles": {} },
-  "setup_completed": false,
-  "using_default_passphrase": true,
-  "needs_setup": true
-}
-```
+#### `audit.list` (`client.list_audit(limit=50)`)
+Lists recent configuration actions and recovery events (newest first).
+- **Parameters:** `limit` (int, optional, default `50`, range `1–500`).
+- **Returns:** `entries` — list of `{id, timestamp, action, actor, reason, result, details}`.
 
-### `config.validate`
-Параметри: `{"patch": {...}, "replace": false}`.
+---
 
-Відповідь:
-```json
-{
-  "valid": true,
-  "problems": [],
-  "changed": true,
-  "risky": ["wifi"],
-  "waits_for_dfs": false
-}
-```
-При невалідному патчі `valid: false`, `problems: [{"path": "profiles.router.wifi.channel", "message": "..."}]`.
+### Status & Capabilities
 
-### `config.apply`
-Параметри:
-```json
-{
-  "patch": { "active_mode": "bridge" },
-  "replace": false,
-  "complete_setup": false,
-  "actor": "webui:admin",
-  "reason": "Switch to bridge mode"
-}
-```
-Чекає завершення dry-check (`nft -c`, `dnsmasq --test`), застосування, очікування AP (якщо DFS) та health check.
+#### `status.get` (`client.status()`)
+Collects a read-only snapshot of live network, Wi-Fi, DHCP, service, and manager state (designed for UI polling).
+- **Parameters:** none.
+- **Returns:**
+  - `mode` — active mode (`"router"` or `"bridge"`).
+  - `config_version` (int) — current snapshot ID.
+  - `apply_state` — `"idle"`, `"validating"`, `"rendering"`, `"applying"`, `"pending_confirm"`, `"rolling_back"`, or `"failed"`.
+  - `pending_confirm` — `null` or `{token, expires_at, remaining_seconds, risky, target_version, waits_for_dfs}`.
+  - `needs_setup`, `setup_completed`, `using_default_passphrase` (bool).
+  - `uptime_seconds` (int).
+  - `wan` — passive upstream state `{interface, has_ip, address, has_default_route, gateway}` (no external pings).
+  - `interfaces` — list of `{name, state, mac, ipv4, speed_mbps, rx_bytes, tx_bytes}` for `eth0`, `wlan0`, `br0`, etc.
+  - `wifi` — `{interface, ssid, band, channel, dfs, state, stations}` where each station has `{mac, signal_dbm, rx_bytes, tx_bytes, connected_seconds}`.
+  - `dhcp_leases` — list of `{mac, ip, hostname, expires_at}` (empty in bridge mode).
+  - `clients` — Wi-Fi stations and DHCP leases merged by MAC: `{mac, ip, hostname, connected_wifi, signal_dbm, lease_expires_at}`.
+  - `services` — map of systemd states for `hostapd`, `dnsmasq`, `nftables`, and `NetworkManager`.
 
-Відповідь:
-```json
-{
-  "status": "pending_confirm",
-  "version": 2,
-  "risky": ["mode"],
-  "waits_for_dfs": false,
-  "confirm_token": "8f3c...",
-  "expires_at": "2026-12-13T18:01:00Z",
-  "remaining_seconds": 60
-}
-```
-Можливі `status`: `"no_changes"`, `"committed"`, `"pending_confirm"`.
+#### `capabilities.get` (`client.capabilities(country=None)`)
+Reports which modes, features, and Wi-Fi channels are supported by the current software and hardware so the UI can dynamically enable/disable controls.
+- **Parameters:** `country` (string, optional; defaults to `shared.country` of the active config).
+- **Returns:**
+  - `modes` — support flag and optional reason for `router`, `bridge`, and `station`.
+  - `features` — support flag and optional reason for `iot`.
+  - `wifi` — `{ap, dfs, countries, country, channels}` where `channels` lists `{channel, dfs, allowed}` per band (`"2.4"` and `"5"`).
 
-### `config.confirm`
-Параметри: `{"token": "8f3c...", "actor": "webui:admin"}`.
+---
 
-Відповідь: `{"status": "committed", "version": 2}`.
+## Errors
 
-### `config.rollback`
-Негайно відкочує активний `pending_confirm`.
+All domain errors return a JSON-RPC error object containing `data.error_type`, which `ManagerClient` converts into typed exceptions from `manager.errors`:
 
-Параметри: `{"actor": "webui:admin", "reason": "user cancelled"}`.
-
-Відповідь: `{"status": "rolled_back", "version": 1}`.
-
-### `config.reset`
-Негайний factory reset на `config/default.json` **без commit-confirm**. Скасовує активний `pending_confirm` і скидає `setup_completed = false`.
-
-Параметри: `{"actor": "webui:admin", "reason": "factory reset"}`.
-
-Відповідь: `{"status": "reset", "version": 3}`.
-
-### `history.list`
-Параметри: `{"limit": 10}`.
-
-Відповідь:
-```json
-{
-  "snapshots": [
-    {
-      "id": 2,
-      "created_at": "2026-12-13T18:00:00Z",
-      "active_mode": "bridge",
-      "is_current": true,
-      "is_lkg": true,
-      "actor": "webui:admin",
-      "reason": "Switch to bridge mode"
-    }
-  ]
-}
-```
-
-### `history.get`
-Параметри: `{"id": 2}`.
-
-Відповідь: метадані снапшота + замасковане поле `"config"`.
-
-### `history.rollback`
-Застосовує збережений снапшот (разом із його паролями з БД) через повний pipeline `apply` (якщо відкат ризикований — повертає `pending_confirm`).
-
-Параметри: `{"id": 1, "actor": "webui:admin", "reason": "restore previous"}`.
-
-### `audit.list`
-Параметри: `{"limit": 50}`.
-
-Відповідь:
-```json
-{
-  "entries": [
-    {
-      "id": 5,
-      "timestamp": "2026-12-13T18:00:05Z",
-      "action": "apply",
-      "actor": "webui:admin",
-      "reason": "Switch to bridge mode",
-      "result": "pending_confirm",
-      "details": { "version": 2, "risky": ["mode"] }
-    }
-  ]
-}
-```
-
-### `status.get`
-Параметри: `{}`.
-
-Повертає поточний стан роутера:
-- `mode`, `config_version`, `apply_state`, `pending_confirm` (`null` або `{token, expires_at, remaining_seconds, risky, target_version, waits_for_dfs}`),
-- `needs_setup`, `setup_completed`, `using_default_passphrase`, `uptime_seconds`,
-- `wan`: `{interface, has_ip, address, has_default_route, gateway}`,
-- `interfaces`: список `{name, state, mac, ipv4, speed_mbps, rx_bytes, tx_bytes}`,
-- `wifi`: `{interface, ssid, band, channel, dfs, state, stations: [{mac, signal_dbm, rx_bytes, tx_bytes, connected_seconds}]}`,
-- `dhcp_leases`: список `{mac, ip, hostname, expires_at}`,
-- `clients`: об'єднання `wifi.stations` + `dhcp_leases` по MAC (`{mac, ip, hostname, connected_wifi, signal_dbm, lease_expires_at}`),
-- `services`: `{hostapd, dnsmasq, nftables, NetworkManager}`.
-
-### `capabilities.get`
-Параметри: `{"country": "UA"}` (`country` опційний; за замовчуванням береться з поточного конфігу).
-
-Повертає підтримані режими (`router`, `bridge`, `station`), фічі (`iot`) та таблицю Wi-Fi каналів із прапорцями `dfs` і `allowed`.
-
-## 5. Помилки JSON-RPC та винятки клієнта
-
-| `error_type` | Код | Виняток (`manager.errors`) | Причина |
+| `error_type` | Code | Client Exception | Meaning |
 |---|---|---|---|
-| `VALIDATION_ERROR` | `-32001` | `ValidationError` | Невалідний конфіг (`data.problems`) |
-| `BUSY` | `-32002` | `BusyError` | Вже виконується інший `apply`/`rollback`/`reset` |
-| `PENDING_CONFIRM` | `-32003` | `PendingConfirmError` | Активний `pending_confirm` — спочатку підтвердьте або відкотіть |
-| `NO_PENDING_CONFIRM` | `-32004` | `NoPendingConfirmError` | Немає активного `pending_confirm` |
-| `INVALID_TOKEN` | `-32005` | `InvalidTokenError` | Невірний `confirm_token` |
-| `NOT_FOUND` | `-32006` | `NotFoundError` | Снапшот не знайдено |
-| `APPLY_FAILED` | `-32007` | `ApplyError` | Збій `dry_check` / `apply` / `dfs_wait` / `health_check` (`data.stage`, `data.rolled_back`) |
+| `VALIDATION_ERROR` | `-32001` | `ValidationError` | Schema or semantic rule violation (`data.problems`) |
+| `BUSY` | `-32002` | `BusyError` | Another mutating operation is already running |
+| `PENDING_CONFIRM` | `-32003` | `PendingConfirmError` | A risky change is awaiting confirmation; confirm or rollback first |
+| `NO_PENDING_CONFIRM` | `-32004` | `NoPendingConfirmError` | `confirm` or `rollback` called with no active pending change |
+| `INVALID_TOKEN` | `-32005` | `InvalidTokenError` | Provided confirmation token does not match |
+| `NOT_FOUND` | `-32006` | `NotFoundError` | Requested snapshot ID does not exist |
+| `APPLY_FAILED` | `-32007` | `ApplyError` | Dry-check, apply, DFS wait, or health check failed (`data.stage`, `data.rolled_back`) |
 
-## 6. Рекомендований сценарій Commit-Confirm для Web UI
+Standard JSON-RPC protocol errors (`-32700` Parse error, `-32600` Invalid Request, `-32601` Method not found, `-32602` Invalid params, `-32603` Internal error) map to `ManagerError`. Transport issues map to `ManagerConnectionError` and `ManagerTimeoutError`.
 
-1. Перед натисканням **Apply** UI викликає `config.validate(patch)` — якщо `risky` не порожній, показує попередження, що знадобиться підтвердження протягом `confirm_timeout` с.
-2. UI шле `config.apply(patch)`. Якщо клієнтський HTTP-запит обірвався через зміну Wi-Fi / LAN IP, користувач перепідключається до нової мережі/IP.
-3. UI опитує `status.get` кожні 1–2 с: якщо `pending_confirm != null`, показує банер із `remaining_seconds` та кнопками **Confirm** (`config.confirm(pending_confirm.token)`) і **Rollback** (`config.rollback()`).
-4. Якщо користувач не підтвердив вчасно — демон автоматично повертає попередній снапшот, і `pending_confirm` знову стає `null`.
+---
+
+## Commit-Confirm UI Flow
+
+1. Call `config.validate` before applying so the UI can warn the user if `risky` is non-empty.
+2. Call `config.apply`. If a Wi-Fi or LAN IP change drops the browser's HTTP connection, the user reconnects to the new network/address.
+3. Poll `status.get`. Whenever `pending_confirm` is non-null, show a countdown banner using `remaining_seconds` with **Confirm** (`config.confirm` using `pending_confirm.token`) and **Rollback** (`config.rollback`) actions.
+4. If the user does not confirm before `expires_at`, the daemon automatically restores the previous snapshot and `pending_confirm` returns to `null`.
