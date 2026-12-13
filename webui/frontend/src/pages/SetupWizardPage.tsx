@@ -63,6 +63,7 @@ export function SetupWizardPage() {
 
   // Step 4: Network
   const [hostname, setHostname] = useState("rpi-router");
+  const [confirmTimeout, setConfirmTimeout] = useState(180);
   const [lanAddress, setLanAddress] = useState("192.168.10.1");
   const [lanPrefix, setLanPrefix] = useState(24);
   const [dhcpStart, setDhcpStart] = useState("192.168.10.50");
@@ -89,6 +90,7 @@ export function SetupWizardPage() {
         setBand(activeWifi.band);
         setChannel(activeWifi.channel);
         setHostname(data.config.shared.hostname);
+        setConfirmTimeout(data.config.shared.confirm_timeout);
 
         const r = data.config.profiles.router;
         setLanAddress(r.lan.address);
@@ -127,7 +129,7 @@ export function SetupWizardPage() {
     if (mode === "router") {
       return {
         active_mode: "router",
-        shared: { hostname: hostname.trim(), country },
+        shared: { hostname: hostname.trim(), country, confirm_timeout: Number(confirmTimeout) },
         profiles: {
           router: {
             lan: {
@@ -147,7 +149,7 @@ export function SetupWizardPage() {
 
     return {
       active_mode: "bridge",
-      shared: { hostname: hostname.trim(), country },
+      shared: { hostname: hostname.trim(), country, confirm_timeout: Number(confirmTimeout) },
       profiles: {
         bridge: {
           management:
@@ -258,7 +260,7 @@ export function SetupWizardPage() {
         pushToast(
           "info",
           "Setup applied — confirm to keep",
-          `Click Confirm & Keep within ${res.remaining_seconds ?? 60}s to finalize.`,
+          `Connect to "${ssid.trim()}" and click Confirm & Keep within ${res.remaining_seconds ?? confirmTimeout}s to finalize.`,
         );
       } else {
         pushToast("success", "Setup complete", `Router configured (snapshot v${res.version}).`);
@@ -630,6 +632,24 @@ export function SetupWizardPage() {
                   value={hostname}
                   onChange={(e) => setHostname(e.target.value)}
                   className={inputClass(Boolean(problemFor(validation?.problems ?? [], "shared.hostname")))}
+                />
+              </Field>
+              <Field
+                label="Commit-Confirm Window (seconds)"
+                htmlFor="wiz-confirm-timeout"
+                hint="Time allowed to reconnect to the new Wi-Fi and click Confirm & Keep (30–600s)."
+                error={problemFor(validation?.problems ?? [], "shared.confirm_timeout")}
+              >
+                <input
+                  id="wiz-confirm-timeout"
+                  type="number"
+                  min={30}
+                  max={600}
+                  value={confirmTimeout}
+                  onChange={(e) => setConfirmTimeout(Number(e.target.value))}
+                  className={inputClass(
+                    Boolean(problemFor(validation?.problems ?? [], "shared.confirm_timeout")),
+                  )}
                 />
               </Field>
             </div>

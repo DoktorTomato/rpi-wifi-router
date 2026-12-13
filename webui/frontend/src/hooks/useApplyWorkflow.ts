@@ -49,7 +49,7 @@ export function useApplyWorkflow() {
           pushToast(
             "info",
             "Confirmation required",
-            `Click "Confirm & Keep" within ${res.remaining_seconds ?? opts.confirmTimeout ?? 60}s to keep snapshot v${res.version}.`,
+            `Click "Confirm & Keep" within ${res.remaining_seconds ?? opts.confirmTimeout ?? 180}s to keep snapshot v${res.version}.`,
           );
         } else {
           const detail = validation.changed

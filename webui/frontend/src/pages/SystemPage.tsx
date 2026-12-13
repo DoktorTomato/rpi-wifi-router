@@ -21,7 +21,7 @@ export function SystemPage() {
   const [cfgData, setCfgData] = useState<ConfigGetResponse | null>(null);
   const [hostname, setHostname] = useState("");
   const [country, setCountry] = useState("UA");
-  const [confirmTimeout, setConfirmTimeout] = useState(60);
+  const [confirmTimeout, setConfirmTimeout] = useState(180);
 
   // Admin password form
   const [currentPassword, setCurrentPassword] = useState("");

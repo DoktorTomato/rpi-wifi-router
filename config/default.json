@@ -4,7 +4,7 @@
   "shared": {
     "hostname": "rpi-router",
     "country": "UA",
-    "confirm_timeout": 60
+    "confirm_timeout": 180
   },
   "profiles": {
     "router": {

@@ -4,7 +4,7 @@ import { ApiClientError, api } from "../api/client";
 import type { PendingConfirmInfo } from "../api/types";
 import { useStatus } from "../context/StatusContext";
 import { useToast } from "../context/ToastContext";
-import { riskLabel } from "../utils/format";
+import { formatUptime, riskLabel } from "../utils/format";
 
 export function PendingConfirmBanner({ pending }: { pending: PendingConfirmInfo }) {
   const { refreshStatus } = useStatus();
@@ -70,7 +70,7 @@ export function PendingConfirmBanner({ pending }: { pending: PendingConfirmInfo 
                 Confirm configuration changes (v{pending.target_version})
               </p>
               <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-xs font-bold text-amber-950">
-                {secondsLeft}s remaining
+                {formatUptime(secondsLeft)} remaining
               </span>
             </div>
             <p className="mt-0.5 text-xs text-amber-900">

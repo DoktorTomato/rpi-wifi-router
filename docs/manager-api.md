@@ -22,7 +22,7 @@ The Config Manager runs as a privileged (`root`) background daemon that owns all
 - **Secrets:** Wi-Fi passphrases are stored only in the root-owned SQLite database (`0600`) and are never returned by the API. Read endpoints replace `passphrase` with `"psk_set": true`.
 - **Patching:** `config.validate` and `config.apply` accept a JSON Merge Patch (RFC 7386) by default. Omitting `passphrase` keeps the stored secret; passing `replace: true` replaces the entire document while still preserving omitted passphrases.
 - **Concurrency:** Read-only endpoints run concurrently. Mutating endpoints (`apply`, `confirm`, `rollback`, `reset`, `history.rollback`) are mutually exclusive — concurrent mutations fail immediately with `BUSY`.
-- **Commit-confirm:** Changes affecting the management path (`active_mode`, Wi-Fi, LAN IP/subnet, WAN, `wan_ssh`, bridge management, or bridge hostname) enter `pending_confirm` for `shared.confirm_timeout` seconds (default `60`). If not confirmed in time, the daemon automatically rolls back to the previous snapshot. On DFS Wi-Fi channels, the confirm timer starts only after the AP becomes operational.
+- **Commit-confirm:** Changes affecting the management path (`active_mode`, Wi-Fi, LAN IP/subnet, WAN, `wan_ssh`, bridge management, or bridge hostname) enter `pending_confirm` for `shared.confirm_timeout` seconds (default `180`). If not confirmed in time, the daemon automatically rolls back to the previous snapshot. On DFS Wi-Fi channels, the confirm timer starts only after the AP becomes operational.
 
 ---
 
