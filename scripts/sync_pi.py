@@ -204,6 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-i", "--key", default=os.environ.get("RPI_SSH_KEY"), help="Optional SSH private key path")
     parser.add_argument("--remote-dir", default="/home/pi/rpi-wifi-router", help="Target repo directory on the Pi")
     parser.add_argument("--git", action="store_true", help="Sync committed HEAD via git bundle instead of working tree")
+    parser.add_argument("--build-ui", action="store_true", help="Build webui/frontend into webui/static/ before syncing")
     parser.add_argument("--install-deps", action="store_true", help="Run pip install -r scripts/requirements.txt on Pi")
     parser.add_argument("--test", action="store_true", help="Run pytest on the Pi after syncing")
     parser.add_argument("--no-restart", action="store_true", help="Do not restart systemd services")
@@ -220,6 +221,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     if not args.target:
         raise SystemExit("Missing SSH target. Pass e.g. `pi@192.168.2.2` or set RPI_HOST.")
+
+    if args.build_ui:
+        frontend_dir = ROOT / "webui" / "frontend"
+        if not frontend_dir.is_dir():
+            raise SystemExit("Cannot --build-ui: webui/frontend directory not found")
+        print("Building Web UI frontend into webui/static/ ...", flush=True)
+        npm_bin = "npm.cmd" if os.name == "nt" else "npm"
+        rc = subprocess.run([npm_bin, "run", "build"], cwd=str(frontend_dir)).returncode
+        if rc != 0:
+            raise SystemExit(f"Frontend build failed (exit code {rc})")
+
+    if not args.git and (ROOT / "webui" / "frontend").is_dir() and not (ROOT / "webui" / "static" / "index.html").is_file():
+        print("Warning: webui/static/index.html is missing. Pass --build-ui to build the frontend first.", file=sys.stderr)
 
     if args.git:
         _sync_git(args.target, args.key, args.remote_dir)
