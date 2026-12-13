@@ -1,5 +1,7 @@
 # templates
 
-Config templates for hostapd, dnsmasq and nftables. The manager fills them with values from the validated config.
+Templates of the files the manager installs on the Pi.
 
-**This folder mirrors the Pi's filesystem.** `templates/etc/hostapd/hostapd.conf` is installed as `/etc/hostapd/hostapd.conf`. To change what lands on the Pi, edit or add a file here. There is no list to update.
+**This folder mirrors the Pi's filesystem.** `templates/etc/hostapd/hostapd.conf` is installed as `/etc/hostapd/hostapd.conf`.
+
+A new template must also be added to `manager/files.py` (modes, service, permissions); a test fails otherwise.
