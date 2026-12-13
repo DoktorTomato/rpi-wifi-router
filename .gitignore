@@ -3,3 +3,6 @@ config/local.json
 build/out/
 __pycache__/
 .pytest_cache/
+webui/static/
+webui/frontend/node_modules/
+.dev-state/
