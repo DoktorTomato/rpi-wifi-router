@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .adapters.base import SystemAdapter
 from .apply import execute_plan
+from .capabilities import build_capabilities
 from .document import load_json
 from .errors import (
     ApplyError,
@@ -24,6 +25,7 @@ from .migrate import migrate
 from .paths import Paths
 from .plan import make_plan
 from .secrets import apply_config_input, is_using_default_passphrase, mask_secrets
+from .status import collect_status
 from .store import ConfigStore, PendingConfirm, Snapshot, format_iso, utc_now
 from .validate import validate
 
@@ -216,6 +218,23 @@ class ConfigManager:
 
     def list_audit(self, *, limit: int = 50) -> Dict[str, Any]:
         return {"entries": [e.to_dict() for e in self.store.list_audit(limit=limit)]}
+
+    def get_capabilities(self, *, country: Optional[str] = None) -> Dict[str, Any]:
+        current = self.store.get_current()
+        target_country = country or str((current.document.get("shared") or {}).get("country", "UA"))
+        return build_capabilities(self.adapter.read_capabilities(), target_country)
+
+    def get_status(self) -> Dict[str, Any]:
+        current = self.store.get_current()
+        state = self.store.get_state()
+        return collect_status(
+            current=current,
+            default_doc=self.default_doc,
+            setup_completed=state.setup_completed,
+            apply_state=self.apply_state,
+            pending=state.pending,
+            adapter=self.adapter,
+        )
 
     # --- Mutating methods (serialized via lock) ---
 
