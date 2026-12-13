@@ -3,12 +3,12 @@ import json
 
 from conftest import DEFAULT
 from manager.adapters import FakeAdapter
-from manager.boot import boot_recover
-from manager.capabilities import build_capabilities
-from manager.channels import Capabilities
-from manager.guard import ConfigManager
+from manager.core.channels import Capabilities
 from manager.paths import Paths
-from manager.status import (
+from manager.runtime.boot import boot_recover
+from manager.runtime.capabilities import build_capabilities
+from manager.runtime.guard import ConfigManager
+from manager.runtime.status import (
     merge_clients,
     parse_dnsmasq_leases,
     parse_ip_addr,
@@ -16,7 +16,7 @@ from manager.status import (
     parse_iw_stations,
     parse_wan_status,
 )
-from manager.store import ConfigStore
+from manager.storage.store import ConfigStore
 
 SAMPLE_IP_ADDR = json.dumps([
     {

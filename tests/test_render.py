@@ -5,10 +5,10 @@ import shutil
 import pytest
 
 from conftest import DEFAULT, ROOT, bridge, patched, router
-from manager.channels import Capabilities
-from manager.files import FILES
-from manager.render import TEMPLATES, render
-from manager.validate import prepare
+from manager.core.channels import Capabilities
+from manager.core.files import FILES
+from manager.core.render import TEMPLATES, render
+from manager.core.validate import prepare
 
 GOLDEN = ROOT / "tests" / "golden"
 

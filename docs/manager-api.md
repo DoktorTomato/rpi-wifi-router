@@ -8,7 +8,7 @@ The Config Manager runs as a privileged (`root`) background daemon that owns all
 
 - **Protocol:** JSON-RPC 2.0, newline-delimited JSON (one request/response per line).
 - **Authorization:** enforced by Unix socket permissions (`root:router-web`, mode `0660`). User authentication and sessions belong to the Web UI backend.
-- **Python client:** `manager.client.ManagerClient` provides an async wrapper around every method below, opening a fresh local socket per call so read-only calls (`status.get`, `config.validate`) run concurrently with an in-flight `config.apply`.
+- **Python client:** `manager.ManagerClient` (from `manager.ipc.client`) provides an async wrapper around every method below, opening a fresh local socket per call so read-only calls (`status.get`, `config.validate`) run concurrently with an in-flight `config.apply`.
 
 | Resource | Default (Raspberry Pi) | Environment Override |
 |---|---|---|

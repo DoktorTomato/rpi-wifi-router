@@ -4,8 +4,8 @@ import pytest
 
 from conftest import DEFAULT, bridge, router
 from manager.adapters import FakeAdapter, LinuxAdapter, update_etc_hosts
-from manager.boot import boot_recover
-from manager.channels import Capabilities
+from manager.core.channels import Capabilities
+from manager.core.render import Rendered
 from manager.errors import (
     ApplyError,
     BusyError,
@@ -14,10 +14,10 @@ from manager.errors import (
     PendingConfirmError,
     ValidationError,
 )
-from manager.guard import ConfigManager
 from manager.paths import Paths
-from manager.render import Rendered
-from manager.store import ConfigStore
+from manager.runtime.boot import boot_recover
+from manager.runtime.guard import ConfigManager
+from manager.storage.store import ConfigStore
 
 
 def _make_manager(tmp_path, *, adapter=None, confirm_timeout_override=None, dfs_timeout=1.0):

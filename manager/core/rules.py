@@ -5,7 +5,7 @@ from ipaddress import IPv4Address, IPv4Network
 from typing import List, Optional
 
 from .channels import REGDB, Capabilities, regulatory_channels
-from .errors import Problem
+from ..errors import Problem
 
 SSH_PORT = 22
 

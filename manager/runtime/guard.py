@@ -7,11 +7,12 @@ import secrets
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional
 
-from .adapters.base import SystemAdapter
-from .apply import execute_plan
-from .capabilities import build_capabilities
-from .document import load_json
-from .errors import (
+from ..adapters.base import SystemAdapter
+from ..core.document import load_json
+from ..core.migrate import migrate
+from ..core.plan import make_plan
+from ..core.validate import validate
+from ..errors import (
     ApplyError,
     BusyError,
     ConfigError,
@@ -21,13 +22,12 @@ from .errors import (
     PendingConfirmError,
     ValidationError,
 )
-from .migrate import migrate
-from .paths import Paths
-from .plan import make_plan
-from .secrets import apply_config_input, is_using_default_passphrase, mask_secrets
+from ..paths import Paths
+from ..storage.secrets import apply_config_input, is_using_default_passphrase, mask_secrets
+from ..storage.store import ConfigStore, PendingConfirm, Snapshot, format_iso, utc_now
+from .apply import execute_plan
+from .capabilities import build_capabilities
 from .status import collect_status
-from .store import ConfigStore, PendingConfirm, Snapshot, format_iso, utc_now
-from .validate import validate
 
 LOG = logging.getLogger("manager.guard")
 

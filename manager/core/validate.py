@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, List
 
 from .channels import Capabilities
-from .errors import ConfigError, Problem
+from ..errors import ConfigError, Problem
 from .migrate import migrate
 from .rules import check_rules
 from .schema_validator import check_structure

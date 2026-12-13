@@ -10,17 +10,17 @@ import sys
 from pathlib import Path
 from typing import Optional, Sequence, Tuple
 
-from .adapters import FakeAdapter, LinuxAdapter
+from ..adapters import FakeAdapter, LinuxAdapter
+from ..core.channels import Capabilities
+from ..core.document import load_json
+from ..core.validate import prepare
+from ..errors import ConfigError, ManagerError
+from ..paths import Paths
+from ..runtime.boot import boot_recover
+from ..runtime.guard import ConfigManager
+from ..storage.store import ConfigStore
 from .api import RpcServer
-from .boot import boot_recover
-from .channels import Capabilities
 from .client import ManagerClient
-from .document import load_json
-from .errors import ConfigError, ManagerError
-from .guard import ConfigManager
-from .paths import Paths
-from .store import ConfigStore
-from .validate import prepare
 
 
 def _parse_tcp(text: Optional[str]) -> Optional[Tuple[str, int]]:

@@ -10,10 +10,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from manager.document import load_json, merge_patch  # noqa: E402
+from manager.core.document import load_json, merge_patch  # noqa: E402
+from manager.core.render import render  # noqa: E402
+from manager.core.validate import prepare  # noqa: E402
 from manager.errors import ConfigError  # noqa: E402
-from manager.render import render  # noqa: E402
-from manager.validate import prepare  # noqa: E402
 
 MARKER = ".rendered-by-render.py"
 

@@ -3,13 +3,13 @@ from pathlib import Path
 
 from conftest import DEFAULT, bridge, router
 from manager.paths import DEFAULT_DB, DEFAULT_RESET_FLAG, DEFAULT_SOCKET, Paths
-from manager.secrets import (
+from manager.storage.secrets import (
     apply_config_input,
     is_using_default_passphrase,
     mask_secrets,
     strip_masked_markers,
 )
-from manager.store import ConfigStore, format_iso
+from manager.storage.store import ConfigStore, format_iso
 
 
 def test_paths_defaults_and_state_dir(monkeypatch, tmp_path):

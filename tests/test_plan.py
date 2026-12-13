@@ -1,8 +1,8 @@
 import pytest
 
 from conftest import DEFAULT, bridge, patched, router
-from manager.plan import Action, hashes, make_plan
-from manager.render import render
+from manager.core.plan import Action, hashes, make_plan
+from manager.core.render import render
 
 STATIC_WAN = {"method": "static", "address": "203.0.113.10", "prefix": 24, "gateway": "203.0.113.1"}
 STATIC = router(wan=STATIC_WAN, lan={"dns": {"upstreams": ["1.1.1.1"]}})

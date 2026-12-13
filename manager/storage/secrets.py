@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .document import merge_patch
+from ..core.document import merge_patch
 
 
 def _iter_wifi_sections(doc: Any):

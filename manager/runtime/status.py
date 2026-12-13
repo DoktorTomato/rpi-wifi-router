@@ -5,11 +5,11 @@ import json
 import re
 from typing import Any, Callable, Dict, List, Optional
 
-from .adapters.base import SystemAdapter
-from .channels import regulatory_channels
-from .derive import BRIDGE, ETHERNET, WIRELESS
-from .secrets import is_using_default_passphrase
-from .store import PendingConfirm, Snapshot
+from ..adapters.base import SystemAdapter
+from ..core.channels import regulatory_channels
+from ..core.derive import BRIDGE, ETHERNET, WIRELESS
+from ..storage.secrets import is_using_default_passphrase
+from ..storage.store import PendingConfirm, Snapshot
 
 MONITORED_SERVICES = ("hostapd", "dnsmasq", "nftables", "NetworkManager")
 _INTERFACE_PRIORITY = {ETHERNET: 0, WIRELESS: 1, BRIDGE: 2}

@@ -8,8 +8,8 @@ import os
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
-from .errors import ManagerError
-from .guard import ConfigManager
+from ..errors import ManagerError
+from ..runtime.guard import ConfigManager
 
 LOG = logging.getLogger("manager.api")
 

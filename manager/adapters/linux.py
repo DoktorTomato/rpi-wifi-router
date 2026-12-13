@@ -9,8 +9,8 @@ import tempfile
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from ..channels import Capabilities
-from ..render import Rendered
+from ..core.channels import Capabilities
+from ..core.render import Rendered
 from .base import AdapterError
 
 DNSMASQ_LEASES_PATH = Path("/var/lib/misc/dnsmasq.leases")

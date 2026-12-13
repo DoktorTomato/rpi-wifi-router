@@ -1,7 +1,7 @@
 import pytest
 
+from manager.core.migrate import migrate
 from manager.errors import ConfigError
-from manager.migrate import migrate
 
 
 def v0_to_v1(doc):

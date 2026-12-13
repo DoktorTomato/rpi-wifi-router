@@ -4,16 +4,16 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
-from .adapters.base import SystemAdapter
+from ..adapters.base import SystemAdapter
+from ..core.document import load_json
+from ..core.files import BY_PATH
+from ..core.migrate import migrate
+from ..core.plan import make_plan
+from ..core.validate import validate
+from ..errors import ApplyError, ConfigError
+from ..paths import Paths
+from ..storage.store import ConfigStore
 from .apply import execute_plan
-from .document import load_json
-from .errors import ApplyError, ConfigError
-from .files import BY_PATH
-from .migrate import migrate
-from .paths import Paths
-from .plan import make_plan
-from .store import ConfigStore
-from .validate import validate
 
 LOG = logging.getLogger("manager.boot")
 

@@ -6,9 +6,9 @@ from typing import Any, List
 import jsonschema
 
 from .document import load_json
-from .errors import Problem
+from ..errors import Problem
 
-SCHEMA_PATH = Path(__file__).resolve().parent.parent / "config" / "schema.json"
+SCHEMA_PATH = Path(__file__).resolve().parent.parent.parent / "config" / "schema.json"
 
 
 def _join(parts) -> str:

@@ -8,11 +8,11 @@ import time
 from pathlib import Path
 from typing import Dict, Iterable, Mapping, Optional
 
-from .adapters.base import AdapterError, SystemAdapter
-from .derive import WIRELESS, derive
-from .errors import ApplyError
-from .plan import Plan, hashes, make_plan
-from .render import Rendered, render
+from ..adapters.base import AdapterError, SystemAdapter
+from ..core.derive import WIRELESS, derive
+from ..core.plan import Plan, hashes, make_plan
+from ..core.render import Rendered, render
+from ..errors import ApplyError
 
 LOG = logging.getLogger("manager.apply")
 

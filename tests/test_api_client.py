@@ -8,9 +8,6 @@ import pytest
 
 from conftest import DEFAULT, ROOT
 from manager.adapters import FakeAdapter
-from manager.api import RpcServer
-from manager.boot import boot_recover
-from manager.client import ManagerClient
 from manager.errors import (
     InvalidTokenError,
     ManagerConnectionError,
@@ -19,9 +16,12 @@ from manager.errors import (
     PendingConfirmError,
     ValidationError,
 )
-from manager.guard import ConfigManager
+from manager.ipc.api import RpcServer
+from manager.ipc.client import ManagerClient
 from manager.paths import Paths
-from manager.store import ConfigStore
+from manager.runtime.boot import boot_recover
+from manager.runtime.guard import ConfigManager
+from manager.storage.store import ConfigStore
 
 
 def _start_server_env(tmp_path, *, confirm_timeout_override=None):

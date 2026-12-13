@@ -4,8 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Protocol, Tuple
 
-from ..channels import Capabilities
-from ..render import Rendered
+from ..core.channels import Capabilities
+from ..core.render import Rendered
 
 
 class AdapterError(RuntimeError):

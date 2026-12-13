@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from .channels import REGDB, Capabilities, regulatory_channels
+from ..core.channels import REGDB, Capabilities, regulatory_channels
 
 
 def build_capabilities(caps: Capabilities, country: str) -> Dict[str, Any]:

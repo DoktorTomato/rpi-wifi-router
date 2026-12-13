@@ -6,8 +6,8 @@ import re
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-from ..channels import Capabilities
-from ..render import Rendered
+from ..core.channels import Capabilities
+from ..core.render import Rendered
 from .base import AdapterError
 from .linux import update_etc_hosts
 

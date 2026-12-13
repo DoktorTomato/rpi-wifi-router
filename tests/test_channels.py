@@ -1,4 +1,4 @@
-from manager.channels import regulatory_channels
+from manager.core.channels import regulatory_channels
 
 
 def test_ua_2_4_ghz():

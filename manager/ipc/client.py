@@ -12,13 +12,13 @@ import json
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from .errors import (
+from ..errors import (
     ManagerConnectionError,
     ManagerError,
     ManagerTimeoutError,
     error_from_rpc,
 )
-from .paths import DEFAULT_SOCKET, Paths
+from ..paths import DEFAULT_SOCKET, Paths
 
 MAX_LINE_BYTES = 1024 * 1024
 DEFAULT_REQUEST_TIMEOUT = 15.0
