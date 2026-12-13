@@ -45,6 +45,7 @@ class ConfigManager:
         dfs_startup_timeout: float = 90.0,
         dfs_poll_interval: float = 0.2,
         confirm_timeout_override: Optional[float] = None,
+        health_timeout: float = 5.0,
     ):
         self.store = store
         self.adapter = adapter
@@ -53,6 +54,7 @@ class ConfigManager:
         self.dfs_startup_timeout = dfs_startup_timeout
         self.dfs_poll_interval = dfs_poll_interval
         self.confirm_timeout_override = confirm_timeout_override
+        self.health_timeout = health_timeout
 
         self.store.ensure_initialized(self.default_doc)
         self._lock = asyncio.Lock()
@@ -133,6 +135,7 @@ class ConfigManager:
                 previous_doc=None,
                 dfs_startup_timeout=self.dfs_startup_timeout,
                 dfs_poll_interval=self.dfs_poll_interval,
+                health_timeout=self.health_timeout,
             )
         except ApplyError:
             self.apply_state = "failed"
@@ -317,6 +320,7 @@ class ConfigManager:
                     previous_doc=current.document if current.file_hashes else None,
                     dfs_startup_timeout=self.dfs_startup_timeout,
                     dfs_poll_interval=self.dfs_poll_interval,
+                    health_timeout=self.health_timeout,
                 )
             except ApplyError as exc:
                 self.apply_state = "idle" if exc.rolled_back else "failed"

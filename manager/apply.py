@@ -79,10 +79,27 @@ def wait_for_ap_ready(
         time.sleep(max(0.005, min(poll_interval, max(0.0, deadline - time.monotonic()))))
 
 
-def health_check(doc: dict, adapter: SystemAdapter) -> None:
+def health_check(
+    doc: dict,
+    adapter: SystemAdapter,
+    *,
+    timeout: float = 5.0,
+    poll_interval: float = 0.25,
+) -> None:
     """Verify local services, interfaces, firewall, and DHCP — never requires internet."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        failures = _health_check_once(doc, adapter)
+        if not failures:
+            return
+        if time.monotonic() >= deadline:
+            raise AdapterError("health check failed: " + "; ".join(failures))
+        time.sleep(max(0.01, min(poll_interval, max(0.0, deadline - time.monotonic()))))
+
+
+def _health_check_once(doc: dict, adapter: SystemAdapter) -> list[str]:
     model = derive(doc)
-    failures = []
+    failures: list[str] = []
 
     expected_units = ["hostapd", "nftables"]
     if model["mode"] == "router":
@@ -110,8 +127,7 @@ def health_check(doc: dict, adapter: SystemAdapter) -> None:
             if mgmt["address"] not in adapter.interface_ipv4_addresses(br_if):
                 failures.append("bridge %s does not have expected IP %s" % (br_if, mgmt["address"]))
 
-    if failures:
-        raise AdapterError("health check failed: " + "; ".join(failures))
+    return failures
 
 
 def _restore_previous(previous_doc: dict, failed_hashes: Mapping[str, str], adapter: SystemAdapter) -> bool:
@@ -137,6 +153,7 @@ def execute_plan(
     previous_doc: Optional[dict] = None,
     dfs_startup_timeout: float = 90.0,
     dfs_poll_interval: float = 0.2,
+    health_timeout: float = 5.0,
 ) -> Dict[str, str]:
     """Dry-check, apply files and actions, wait for DFS if needed, and verify health."""
     LOG.info(
@@ -172,7 +189,7 @@ def execute_plan(
 
         stage = "health_check"
         LOG.info("stage=health_check mode=%s", doc["active_mode"])
-        health_check(doc, adapter)
+        health_check(doc, adapter, timeout=health_timeout)
         return new_hashes
     except AdapterError as exc:
         rolled_back = False

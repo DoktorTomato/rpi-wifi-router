@@ -34,6 +34,12 @@ def update_etc_hosts(content: str, hostname: str) -> str:
 
 
 def _run(args: Sequence[str], *, check: bool = True, timeout: float = 30.0) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    path = env.get("PATH", "")
+    for extra in ("/usr/sbin", "/sbin"):
+        if extra not in path.split(os.pathsep):
+            path = f"{extra}{os.pathsep}{path}" if path else extra
+    env["PATH"] = path
     try:
         proc = subprocess.run(
             list(args),
@@ -41,6 +47,7 @@ def _run(args: Sequence[str], *, check: bool = True, timeout: float = 30.0) -> s
             text=True,
             timeout=timeout,
             check=False,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise AdapterError("command %s failed: %s" % (" ".join(args), exc)) from exc
@@ -117,11 +124,12 @@ class LinuxAdapter:
         if mode == "router":
             _run(["nmcli", "connection", "down", "bridge-eth0"], check=False)
             _run(["nmcli", "connection", "down", "bridge-br0"], check=False)
-            _run(["nmcli", "connection", "up", "router-wan"])
+            # Do not fail when WAN has no upstream cable/DHCP server (environment, not config).
+            _run(["nmcli", "--wait", "10", "connection", "up", "router-wan"], check=False, timeout=15.0)
         elif mode == "bridge":
             _run(["nmcli", "connection", "down", "router-wan"], check=False)
-            _run(["nmcli", "connection", "up", "bridge-br0"])
-            _run(["nmcli", "connection", "up", "bridge-eth0"])
+            _run(["nmcli", "--wait", "10", "connection", "up", "bridge-br0"], check=False, timeout=15.0)
+            _run(["nmcli", "--wait", "10", "connection", "up", "bridge-eth0"], check=False, timeout=15.0)
 
     def set_hostname(self, hostname: str) -> None:
         hosts = self._target(str(ETC_HOSTS_PATH))

@@ -33,6 +33,7 @@ def _make_manager(tmp_path, *, adapter=None, confirm_timeout_override=None, dfs_
         dfs_startup_timeout=dfs_timeout,
         dfs_poll_interval=0.01,
         confirm_timeout_override=confirm_timeout_override,
+        health_timeout=0.05,
     )
     return store, fake, paths, mgr
 
