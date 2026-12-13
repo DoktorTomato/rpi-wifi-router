@@ -1,0 +1,271 @@
+"""In-memory fake SystemAdapter for tests and local development without a Pi."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Set, Tuple
+
+from ..channels import Capabilities
+from ..render import Rendered
+from .base import AdapterError
+from .linux import update_etc_hosts
+
+
+class FakeAdapter:
+    """Deterministic fake OS adapter with fault injection and realistic status output."""
+
+    def __init__(self, *, capabilities: Capabilities = Capabilities()):
+        self.capabilities = capabilities
+        self.files: Dict[str, Tuple[bytes, int]] = {}
+        self.etc_hosts: str = "127.0.0.1\tlocalhost\n127.0.1.1\trpi-router\n"
+        self.hostname: str = "rpi-router"
+        self.service_states: Dict[str, str] = {
+            "NetworkManager": "active",
+            "hostapd": "inactive",
+            "dnsmasq": "inactive",
+            "nftables": "inactive",
+        }
+        self.interface_ips: Dict[str, List[Tuple[str, int]]] = {
+            "eth0": [("192.168.1.42", 24)],
+            "wlan0": [],
+        }
+        self.interface_up: Dict[str, bool] = {"eth0": True, "wlan0": True}
+        self.interface_macs: Dict[str, str] = {
+            "eth0": "dc:a6:32:00:00:01",
+            "wlan0": "dc:a6:32:00:00:02",
+            "br0": "dc:a6:32:00:00:03",
+        }
+        self.link_speeds: Dict[str, Optional[int]] = {"eth0": 1000, "wlan0": None, "br0": None}
+        self.wan_gateway: Optional[str] = "192.168.1.1"
+        self.wan_interface: str = "eth0"
+        self.nftables_loaded: bool = False
+        self.dhcp_listening: Set[str] = set()
+        self.ap_operational: bool = True
+        self.ap_ready_after_checks: int = 0
+        self._ap_checks: int = 0
+        self.uptime_seconds: float = 1234.5
+        self.iw_stations_output: str = ""
+        self.dnsmasq_leases_output: str = ""
+
+        # Recorded calls
+        self.actions: List[Tuple[str, ...]] = []
+
+        # Fault injection hooks (set to an error message string to trigger)
+        self.fail_nft_check: Optional[str] = None
+        self.fail_dnsmasq_check: Optional[str] = None
+        self.fail_on_action: Dict[Tuple[str, str], str] = {}
+        self.fail_health_services: Set[str] = set()
+        self.fail_health_nft: bool = False
+        self.fail_health_dhcp: bool = False
+        self.fail_health_ip: bool = False
+
+    # --- Files ---
+    def write_files(self, files: Iterable[Rendered]) -> None:
+        for item in files:
+            self.files[item.path] = (item.content, item.perms)
+            self.actions.append(("write", item.path))
+
+    def remove_files(self, paths: Iterable[str]) -> None:
+        for path in paths:
+            self.files.pop(path, None)
+            self.actions.append(("remove", path))
+
+    def read_files(self, paths: Iterable[str]) -> Dict[str, Tuple[bytes, int]]:
+        return {p: self.files[p] for p in paths if p in self.files}
+
+    # --- Dry checks ---
+    def check_nftables(self, staged_path: Path) -> None:
+        self.actions.append(("check_nftables", staged_path.name))
+        if self.fail_nft_check:
+            raise AdapterError(self.fail_nft_check)
+        if not staged_path.exists() or b"table inet filter" not in staged_path.read_bytes():
+            raise AdapterError("invalid nftables file")
+
+    def check_dnsmasq(self, staged_path: Path) -> None:
+        self.actions.append(("check_dnsmasq", staged_path.name))
+        if self.fail_dnsmasq_check:
+            raise AdapterError(self.fail_dnsmasq_check)
+        if not staged_path.exists():
+            raise AdapterError("missing dnsmasq config")
+
+    # --- Actions ---
+    def _maybe_fail(self, service: str, verb: str) -> None:
+        msg = self.fail_on_action.get((service, verb))
+        if msg:
+            raise AdapterError(msg)
+
+    def systemd_daemon_reload(self) -> None:
+        self._maybe_fail("systemd", "daemon-reload")
+        self.actions.append(("systemd", "daemon-reload"))
+
+    def networkmanager_reload(self, mode: str) -> None:
+        self._maybe_fail("networkmanager", "reload")
+        self.actions.append(("networkmanager", "reload", mode))
+        if mode == "bridge":
+            self.interface_up["br0"] = True
+            self.wan_interface = "br0"
+            br_file = self.files.get("/etc/NetworkManager/system-connections/bridge-br0.nmconnection")
+            if br_file:
+                text = br_file[0].decode("utf-8")
+                match = re.search(r"address1=([0-9.]+)/(\d+)(?:,([0-9.]+))?", text)
+                if match:
+                    self.interface_ips["br0"] = [(match.group(1), int(match.group(2)))]
+                    self.wan_gateway = match.group(3)
+                else:
+                    self.interface_ips["br0"] = [("192.168.1.50", 24)]
+                    self.wan_gateway = "192.168.1.1"
+            self.interface_ips["eth0"] = []
+        else:
+            self.interface_up.pop("br0", None)
+            self.interface_ips.pop("br0", None)
+            self.wan_interface = "eth0"
+            wan_file = self.files.get("/etc/NetworkManager/system-connections/router-wan.nmconnection")
+            if wan_file:
+                text = wan_file[0].decode("utf-8")
+                match = re.search(r"address1=([0-9.]+)/(\d+),([0-9.]+)", text)
+                if match:
+                    self.interface_ips["eth0"] = [(match.group(1), int(match.group(2)))]
+                    self.wan_gateway = match.group(3)
+                else:
+                    self.interface_ips["eth0"] = [("192.168.1.42", 24)]
+                    self.wan_gateway = "192.168.1.1"
+
+    def set_hostname(self, hostname: str) -> None:
+        self._maybe_fail("hostname", "set")
+        self.actions.append(("hostname", "set", hostname))
+        self.hostname = hostname
+        self.etc_hosts = update_etc_hosts(self.etc_hosts, hostname)
+
+    def sysctl_apply(self) -> None:
+        self._maybe_fail("sysctl", "apply")
+        self.actions.append(("sysctl", "apply"))
+
+    def flush_ipv4(self, interface: str) -> None:
+        self._maybe_fail("lan-address", "flush")
+        self.actions.append(("lan-address", "flush", interface))
+        self.interface_ips[interface] = []
+
+    def service_action(self, unit: str, verb: str) -> None:
+        self._maybe_fail(unit, verb)
+        self.actions.append((unit, verb))
+        if verb == "disable":
+            self.service_states[unit] = "inactive"
+            if unit == "dnsmasq":
+                self.dhcp_listening.clear()
+            return
+
+        self.service_states[unit] = "active"
+        if unit == "hostapd":
+            self._ap_checks = 0
+            # Simulate lan-ip.conf ExecStartPost when present
+            dropin = self.files.get("/etc/systemd/system/hostapd.service.d/lan-ip.conf")
+            if dropin:
+                match = re.search(r"ip addr add ([0-9.]+)/(\d+) dev (\S+)", dropin[0].decode("utf-8"))
+                if match:
+                    self.interface_ips[match.group(3)] = [(match.group(1), int(match.group(2)))]
+        elif unit == "dnsmasq":
+            self.dhcp_listening.clear()
+            cfg = self.files.get("/etc/dnsmasq.d/router.conf")
+            if cfg and b"dhcp-range=" in cfg[0]:
+                ips = self.interface_ipv4_addresses("wlan0")
+                for ip in ips:
+                    self.dhcp_listening.add(ip)
+        elif unit == "nftables":
+            self.nftables_loaded = "/etc/nftables.conf" in self.files
+
+    # --- Health & DFS probes ---
+    def is_service_active(self, unit: str) -> bool:
+        if unit in self.fail_health_services:
+            return False
+        return self.service_states.get(unit) == "active"
+
+    def interface_ipv4_addresses(self, interface: str) -> List[str]:
+        if self.fail_health_ip:
+            return []
+        return [ip for ip, _ in self.interface_ips.get(interface, [])]
+
+    def is_interface_up(self, interface: str) -> bool:
+        return bool(self.interface_up.get(interface, False))
+
+    def is_nftables_loaded(self) -> bool:
+        if self.fail_health_nft:
+            return False
+        return self.nftables_loaded
+
+    def is_dhcp_listening(self, address: str) -> bool:
+        if self.fail_health_dhcp:
+            return False
+        return address in self.dhcp_listening
+
+    def is_ap_operational(self, interface: str) -> bool:
+        self._ap_checks += 1
+        if not self.ap_operational:
+            return False
+        return self._ap_checks >= self.ap_ready_after_checks
+
+    # --- Status & hardware probes ---
+    def read_ip_addr_json(self) -> str:
+        entries = []
+        for name in ("eth0", "wlan0", "br0"):
+            if name not in self.interface_up and name not in self.interface_ips:
+                continue
+            up = self.interface_up.get(name, False)
+            addr_info = [
+                {"family": "inet", "local": ip, "prefixlen": prefix}
+                for ip, prefix in self.interface_ips.get(name, [])
+            ]
+            entries.append(
+                {
+                    "ifname": name,
+                    "operstate": "UP" if up else "DOWN",
+                    "flags": ["UP", "LOWER_UP"] if up else [],
+                    "address": self.interface_macs.get(name, "00:00:00:00:00:00"),
+                    "addr_info": addr_info,
+                    "stats64": {
+                        "rx": {"bytes": 1000},
+                        "tx": {"bytes": 2000},
+                    },
+                }
+            )
+        return json.dumps(entries)
+
+    def read_ip_route_json(self) -> str:
+        if not self.wan_gateway:
+            return "[]"
+        return json.dumps([{"dst": "default", "gateway": self.wan_gateway, "dev": self.wan_interface}])
+
+    def read_iw_info(self, interface: str) -> str:
+        hostapd = self.files.get("/etc/hostapd/hostapd.conf")
+        if not hostapd or self.service_states.get("hostapd") != "active":
+            return ""
+        text = hostapd[0].decode("utf-8")
+        ssid = re.search(r"^ssid=(.+)$", text, re.M)
+        channel = re.search(r"^channel=(\d+)$", text, re.M)
+        ssid_val = ssid.group(1) if ssid else "RPi-Router-Setup"
+        ch_val = int(channel.group(1)) if channel else 6
+        freq = 2407 + 5 * ch_val if ch_val <= 14 else 5000 + 5 * ch_val
+        return (
+            f"Interface {interface}\n"
+            f"\ttype AP\n"
+            f"\tssid {ssid_val}\n"
+            f"\tchannel {ch_val} ({freq} MHz), width: 20 MHz\n"
+        )
+
+    def read_iw_stations(self, interface: str) -> str:
+        return self.iw_stations_output
+
+    def read_dnsmasq_leases(self) -> str:
+        return self.dnsmasq_leases_output
+
+    def read_service_state(self, unit: str) -> str:
+        return self.service_states.get(unit, "inactive")
+
+    def read_link_speed(self, interface: str) -> Optional[int]:
+        return self.link_speeds.get(interface)
+
+    def read_uptime_seconds(self) -> float:
+        return self.uptime_seconds
+
+    def read_capabilities(self) -> Capabilities:
+        return self.capabilities
