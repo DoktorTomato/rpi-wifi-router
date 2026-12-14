@@ -1,4 +1,5 @@
 import asyncio
+import copy
 
 import pytest
 
@@ -295,7 +296,7 @@ def test_boot_recovery_scenarios(tmp_path):
         # 3. Current snapshot invalid/corrupt -> falls back to LKG
         lkg_id = store.get_current().id
         store.record_committed(
-            {"schema_version": 1, "active_mode": "station", "shared": DEFAULT["shared"], "profiles": DEFAULT["profiles"]},
+            router(lan={"address": "192.168.10.0"}),
             {},
             set_lkg=False,
         )
@@ -309,6 +310,147 @@ def test_boot_recovery_scenarios(tmp_path):
         assert rst["action"] == "boot_reset"
         assert not paths.reset_flag.exists()
         assert store.get_state().setup_completed is False
+    finally:
+        store.close()
+
+
+def test_apply_station_from_router(tmp_path):
+    store, fake, _, mgr = _make_manager(tmp_path)
+    try:
+        async def scenario():
+            res = await mgr.apply({"active_mode": "station"})
+            await mgr.shutdown()
+            return res
+
+        res = asyncio.run(scenario())
+        assert res["status"] == "pending_confirm"
+        assert res["risky"] == ["mode"]
+        assert fake.service_states["hostapd"] == "inactive"
+        assert fake.interface_ipv4_addresses("eth0") == ["192.168.77.1"]
+        assert "192.168.77.1" in fake.dhcp_listening
+        # The old LAN flush ran before NetworkManager, so the upstream address survives.
+        assert fake.interface_ipv4_addresses("wlan0") == ["192.168.1.57"]
+        assert "/etc/NetworkManager/conf.d/99-unmanaged-wlan0.conf" not in fake.files
+    finally:
+        store.close()
+
+
+def test_station_apply_without_cable_passes_health(tmp_path):
+    store, fake, _, mgr = _make_manager(tmp_path)
+    fake.carrier["eth0"] = False
+    try:
+        async def scenario():
+            res = await mgr.apply({"active_mode": "station"})
+            await mgr.shutdown()
+            return res
+
+        assert asyncio.run(scenario())["status"] == "pending_confirm"
+        assert fake.interface_ipv4_addresses("eth0") == []
+    finally:
+        store.close()
+
+
+def test_station_boot_without_cable_or_uplink(tmp_path):
+    store, fake, paths, mgr = _make_manager(tmp_path)
+    try:
+        async def switch():
+            res = await mgr.apply({"active_mode": "station"})
+            await mgr.confirm(res["confirm_token"])
+            await mgr.shutdown()
+
+        asyncio.run(switch())
+        fake.carrier["eth0"] = False
+        fake.iw_link_output = "Not connected.\n"
+        res = boot_recover(store, fake, paths=paths, default_doc=DEFAULT)
+        assert res["action"] == "boot_ok"
+        assert res["mode"] == "station"
+    finally:
+        store.close()
+
+
+def test_station_health_fails_when_dnsmasq_down(tmp_path):
+    store, fake, _, mgr = _make_manager(tmp_path)
+    fake.fail_health_services = {"dnsmasq"}
+    try:
+        with pytest.raises(ApplyError) as caught:
+            asyncio.run(mgr.apply({"active_mode": "station"}))
+        assert caught.value.stage == "health_check"
+        assert caught.value.rolled_back is True
+        assert store.get_current().active_mode == "router"
+        assert fake.service_states["hostapd"] == "active"
+    finally:
+        store.close()
+
+
+def test_wifi_scan_uses_temporary_interface_only_in_ap_modes(tmp_path):
+    store, fake, _, mgr = _make_manager(tmp_path)
+    fake.wifi_scan_output = "Home:6:80:WPA2\n"
+    try:
+        async def scenario():
+            first = await mgr.scan_wifi()
+            res = await mgr.apply({"active_mode": "station"})
+            await mgr.confirm(res["confirm_token"])
+            await mgr.scan_wifi()
+            await mgr.shutdown()
+            return first
+
+        first = asyncio.run(scenario())
+        assert first == {"networks": [{"ssid": "Home", "channel": 6, "signal": 80, "security": "wpa2-psk"}]}
+        scans = [a for a in fake.actions if a[:2] == ("wifi", "scan")]
+        assert scans == [("wifi", "scan", "True"), ("wifi", "scan", "False")]
+    finally:
+        store.close()
+
+
+def test_v1_store_on_disk_boots_switches_and_rolls_back(tmp_path):
+    """The Pi's database holds v1 snapshots (current and LKG) when the v2 code first starts."""
+    paths = Paths.resolve(state_dir=tmp_path, reset_flag=tmp_path / "factory-reset")
+    store = ConfigStore(paths.db)
+    old = copy.deepcopy(DEFAULT)
+    old["schema_version"] = 1
+    old["profiles"]["station"] = {}
+    v1_id = store.ensure_initialized(old).id
+    fake = FakeAdapter()
+    try:
+        res = boot_recover(store, fake, paths=paths, default_doc=DEFAULT)
+        assert res["action"] == "boot_ok" and res["version"] == v1_id
+        mgr = ConfigManager(store, fake, paths=paths, default_doc=DEFAULT, health_timeout=0.05)
+
+        async def scenario():
+            pending = await mgr.apply({"active_mode": "station"})
+            assert pending["status"] == "pending_confirm"
+            await mgr.rollback()  # back to the v1 snapshot
+            assert store.get_current().id == v1_id
+            assert fake.service_states["hostapd"] == "active"
+
+            res = await mgr.apply({"active_mode": "station"})
+            await mgr.confirm(res["confirm_token"])
+            back = await mgr.history_rollback(v1_id)  # restore the v1 snapshot from history
+            assert back["status"] == "pending_confirm"
+            await mgr.confirm(back["confirm_token"])
+            await mgr.shutdown()
+
+        asyncio.run(scenario())
+        current = store.get_current()
+        assert current.active_mode == "router" and current.document["schema_version"] == 2
+    finally:
+        store.close()
+
+
+def test_v1_store_is_migrated_on_read(tmp_path):
+    paths = Paths.resolve(state_dir=tmp_path, reset_flag=tmp_path / "factory-reset")
+    store = ConfigStore(paths.db)
+    old = copy.deepcopy(DEFAULT)
+    old["schema_version"] = 1
+    old["profiles"]["station"] = {}
+    store.ensure_initialized(old)
+    try:
+        mgr = ConfigManager(store, FakeAdapter(), paths=paths, default_doc=DEFAULT)
+        cfg = mgr.get_config()["config"]
+        assert cfg["schema_version"] == 2
+        assert cfg["profiles"]["station"]["uplink"]["ssid"] == "Home-WiFi"
+        assert mgr.validate_patch({"profiles": {"station": {"uplink": {"ssid": "Net"}}}})["valid"] is True
+        assert mgr.get_history(store.get_current().id)["config"]["schema_version"] == 2
     finally:
         store.close()
 

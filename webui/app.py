@@ -13,7 +13,7 @@ from manager.ipc.client import ManagerClient
 from .auth import AuthStore, LoginRateLimiter, SessionManager
 from .config import WebSettings
 from .errors import register_exception_handlers
-from .routes import auth_router, config_router, history_router, status_router
+from .routes import auth_router, config_router, history_router, status_router, wifi_router
 
 _UNBUILT_HTML = """<!doctype html>
 <html lang="en">
@@ -73,6 +73,7 @@ def create_app(
     app.include_router(status_router)
     app.include_router(config_router)
     app.include_router(history_router)
+    app.include_router(wifi_router)
 
     static_dir = Path(cfg.static_dir)
     assets_dir = static_dir / "assets"

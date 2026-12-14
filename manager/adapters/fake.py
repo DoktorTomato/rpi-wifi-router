@@ -31,6 +31,7 @@ class FakeAdapter:
             "wlan0": [],
         }
         self.interface_up: Dict[str, bool] = {"eth0": True, "wlan0": True}
+        self.carrier: Dict[str, bool] = {"eth0": True, "wlan0": True}
         self.interface_macs: Dict[str, str] = {
             "eth0": "dc:a6:32:00:00:01",
             "wlan0": "dc:a6:32:00:00:02",
@@ -46,6 +47,9 @@ class FakeAdapter:
         self._ap_checks: int = 0
         self.uptime_seconds: float = 1234.5
         self.iw_stations_output: str = ""
+        self.iw_link_output: str = "Not connected.\n"
+        # Sample `nmcli -t -f SSID,CHAN,SIGNAL,SECURITY dev wifi list` output for local development.
+        self.wifi_scan_output: str = "Home-WiFi:6:82:WPA2\nCafe\\:Guest:11:54:\nNeighbour 5G:36:40:WPA2 WPA3\n:1:30:WPA2\n"
         self.dnsmasq_leases_output: str = ""
 
         # Recorded calls
@@ -99,6 +103,9 @@ class FakeAdapter:
         self._maybe_fail("systemd", "daemon-reload")
         self.actions.append(("systemd", "daemon-reload"))
 
+    def reconnect_uplink(self) -> None:
+        self.actions.append(("networkmanager", "reconnect-uplink"))
+
     def networkmanager_reload(self, mode: str) -> None:
         self._maybe_fail("networkmanager", "reload")
         self.actions.append(("networkmanager", "reload", mode))
@@ -116,9 +123,27 @@ class FakeAdapter:
                     self.interface_ips["br0"] = [("192.168.1.50", 24)]
                     self.wan_gateway = "192.168.1.1"
             self.interface_ips["eth0"] = []
+        elif mode == "station":
+            self.interface_up.pop("br0", None)
+            self.interface_ips.pop("br0", None)
+            self.wan_interface = "wlan0"
+            lan_file = self.files.get("/etc/NetworkManager/system-connections/station-lan.nmconnection")
+            lan = re.search(r"address1=([0-9.]+)/(\d+)", lan_file[0].decode("utf-8")) if lan_file else None
+            # NetworkManager only activates the static eth0 address when a cable is plugged in.
+            self.interface_ips["eth0"] = [(lan.group(1), int(lan.group(2)))] if lan and self.carrier.get("eth0") else []
+            up_file = self.files.get("/etc/NetworkManager/system-connections/station-uplink.nmconnection")
+            wan = re.search(r"address1=([0-9.]+)/(\d+),([0-9.]+)", up_file[0].decode("utf-8")) if up_file else None
+            if wan:
+                self.interface_ips["wlan0"] = [(wan.group(1), int(wan.group(2)))]
+                self.wan_gateway = wan.group(3)
+            else:
+                self.interface_ips["wlan0"] = [("192.168.1.57", 24)]
+                self.wan_gateway = "192.168.1.1"
         else:
             self.interface_up.pop("br0", None)
             self.interface_ips.pop("br0", None)
+            if self.wan_interface == "wlan0":
+                self.interface_ips["wlan0"] = []  # NetworkManager releases wlan0 for hostapd
             self.wan_interface = "eth0"
             wan_file = self.files.get("/etc/NetworkManager/system-connections/router-wan.nmconnection")
             if wan_file:
@@ -173,8 +198,8 @@ class FakeAdapter:
             self.dhcp_listening.clear()
             cfg = self.files.get("/etc/dnsmasq.d/router.conf")
             if cfg and b"dhcp-range=" in cfg[0]:
-                ips = self.interface_ipv4_addresses("wlan0")
-                for ip in ips:
+                iface = re.search(r"^interface=(\S+)$", cfg[0].decode("utf-8"), re.M)
+                for ip in self.interface_ipv4_addresses(iface.group(1) if iface else "wlan0"):
                     self.dhcp_listening.add(ip)
         elif unit == "nftables":
             self.nftables_loaded = "/etc/nftables.conf" in self.files
@@ -208,6 +233,9 @@ class FakeAdapter:
         if not self.ap_operational:
             return False
         return self._ap_checks >= self.ap_ready_after_checks
+
+    def has_carrier(self, interface: str) -> bool:
+        return bool(self.carrier.get(interface, False))
 
     # --- Status & hardware probes ---
     def read_ip_addr_json(self) -> str:
@@ -259,6 +287,13 @@ class FakeAdapter:
 
     def read_iw_stations(self, interface: str) -> str:
         return self.iw_stations_output
+
+    def read_iw_link(self, interface: str) -> str:
+        return self.iw_link_output
+
+    def scan_wifi_raw(self, *, temporary_interface: bool) -> str:
+        self.actions.append(("wifi", "scan", str(temporary_interface)))
+        return self.wifi_scan_output
 
     def read_dnsmasq_leases(self) -> str:
         return self.dnsmasq_leases_output

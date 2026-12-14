@@ -106,7 +106,13 @@ def make_plan(
             return Action(service, "enable")
         return Action(service, verb)
 
-    actions = tuple(action(service, verb) for service, verb in ORDER if service in services)
+    ordered = [action(service, verb) for service, verb in ORDER if service in services]
+    # Teardown before setup (after daemon-reload): stop services that go away and flush the old LAN
+    # address first, so e.g. hostapd releases wlan0 before NetworkManager takes it for station mode.
+    reload = [a for a in ordered if a.service == "systemd"]
+    teardown = [a for a in ordered if a.verb in ("disable", "flush")]
+    setup = [a for a in ordered if a not in reload and a not in teardown]
+    actions = tuple(reload + teardown + setup)
     changed = bool(write or remove)
     restarts_ap = any(a.service == "hostapd" for a in actions)
     return Plan(
@@ -114,5 +120,5 @@ def make_plan(
         remove=remove,
         actions=actions,
         risky=_risks(previous, doc) if changed else (),
-        waits_for_dfs=restarts_ap and derive(doc)["wifi"]["dfs"],
+        waits_for_dfs=restarts_ap and bool(derive(doc).get("wifi", {}).get("dfs")),
     )

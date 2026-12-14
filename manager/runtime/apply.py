@@ -101,8 +101,10 @@ def _health_check_once(doc: dict, adapter: SystemAdapter) -> list[str]:
     model = derive(doc)
     failures: list[str] = []
 
-    expected_units = ["hostapd", "nftables"]
-    if model["mode"] == "router":
+    expected_units = ["nftables"]
+    if model["mode"] in ("router", "bridge"):
+        expected_units.append("hostapd")
+    if model["mode"] in ("router", "station"):
         expected_units.append("dnsmasq")
     for unit in expected_units:
         if not adapter.is_service_active(unit):
@@ -118,6 +120,17 @@ def _health_check_once(doc: dict, adapter: SystemAdapter) -> list[str]:
             failures.append("interface %s does not have expected IP %s" % (lan_if, lan_ip))
         if model["dhcp"]["enabled"] and not adapter.is_dhcp_listening(lan_ip):
             failures.append("DHCP server is not listening on %s" % lan_ip)
+    elif model["mode"] == "station":
+        # Only what is inside the Pi. The upstream Wi-Fi and internet are never checked: an out-of-range
+        # network must not make a correct config fail (or fall back at boot). Without a cable on eth0,
+        # NetworkManager does not assign the LAN address, which is also fine.
+        lan_if = model["lan_if"]
+        lan_ip = model["lan"]["address"]
+        if adapter.has_carrier(lan_if):
+            if lan_ip not in adapter.interface_ipv4_addresses(lan_if):
+                failures.append("interface %s does not have expected IP %s" % (lan_if, lan_ip))
+            elif model["dhcp"]["enabled"] and not adapter.is_dhcp_listening(lan_ip):
+                failures.append("DHCP server is not listening on %s" % lan_ip)
     elif model["mode"] == "bridge":
         br_if = model["bridge_if"]
         if not adapter.is_interface_up(br_if):

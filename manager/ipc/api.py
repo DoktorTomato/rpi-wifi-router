@@ -80,6 +80,7 @@ class RpcDispatcher:
             "audit.list": self._audit_list,
             "status.get": self._status_get,
             "capabilities.get": self._capabilities_get,
+            "wifi.scan": self._wifi_scan,
         }
 
     async def _config_get(self, params: dict) -> Any:
@@ -131,6 +132,9 @@ class RpcDispatcher:
 
     async def _capabilities_get(self, params: dict) -> Any:
         return self.manager.get_capabilities(country=_opt_str(params, "country"))
+
+    async def _wifi_scan(self, params: dict) -> Any:
+        return await self.manager.scan_wifi()
 
     async def handle_message(self, raw: bytes) -> Optional[bytes]:
         try:

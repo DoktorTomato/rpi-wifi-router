@@ -47,7 +47,8 @@ def _forward(rule: dict) -> dict:
     return {"protocol": rule["protocol"], "ports": ports, "target": target}
 
 
-def _router(profile: dict) -> dict:
+def _routed(profile: dict) -> dict:
+    """WAN, LAN, DHCP and DNS settings shared by router and station mode."""
     lan = profile["lan"]
     dhcp = lan["dhcp"]
     upstreams = list(lan["dns"]["upstreams"])
@@ -61,8 +62,6 @@ def _router(profile: dict) -> dict:
             key=lambda r: r["mac"],
         )
     return {
-        "wan_if": ETHERNET,
-        "lan_if": WIRELESS,
         "wan": wan,
         "lan": {
             "address": lan["address"],
@@ -77,12 +76,39 @@ def _router(profile: dict) -> dict:
             "reservations": reservations,
         },
         "dns": {"cache_size": lan["dns"]["cache_size"], "upstreams": upstreams},
-        "nat": profile["nat"]["enabled"],
-        "port_forwards": sorted(
-            (_forward(r) for r in profile["port_forwards"]), key=lambda f: (f["protocol"], f["ports"])
-        ),
         "wan_ssh": profile["wan_ssh"],
     }
+
+
+def _router(profile: dict) -> dict:
+    return dict(
+        _routed(profile),
+        wan_if=ETHERNET,
+        lan_if=WIRELESS,
+        nat=profile["nat"]["enabled"],
+        port_forwards=sorted(
+            (_forward(r) for r in profile["port_forwards"]), key=lambda f: (f["protocol"], f["ports"])
+        ),
+    )
+
+
+def _station(profile: dict) -> dict:
+    """Router with the roles swapped: Wi-Fi client is the WAN, Ethernet is the LAN. NAT is always on."""
+    uplink = profile["uplink"]
+    is_open = uplink["security"] == "open"
+    return dict(
+        _routed(profile),
+        wan_if=WIRELESS,
+        lan_if=ETHERNET,
+        nat=True,
+        port_forwards=[],
+        uplink={
+            "ssid": uplink["ssid"],
+            "security": uplink["security"],
+            "passphrase": None if is_open else uplink["passphrase"],
+            "hidden": uplink["hidden"],
+        },
+    )
 
 
 def derive(doc: dict) -> dict:
@@ -93,11 +119,13 @@ def derive(doc: dict) -> dict:
         "mode": mode,
         "hostname": doc["shared"]["hostname"],
         "country": country,
-        "ap_if": WIRELESS,
-        "wifi": _wifi(profile["wifi"], country),
         "ssh_port": SSH_PORT,
         "ui_port": UI_PORT,
     }
+    if mode == "station":
+        model.update(_station(profile))
+        return model
+    model.update(ap_if=WIRELESS, wifi=_wifi(profile["wifi"], country))
     if mode == "router":
         model.update(_router(profile))
     else:

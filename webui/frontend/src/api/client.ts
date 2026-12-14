@@ -10,6 +10,7 @@ import type {
   SnapshotSummary,
   ValidateResponse,
   ValidationProblem,
+  WifiScanNetwork,
 } from "./types";
 
 export class ApiClientError extends Error {
@@ -159,6 +160,12 @@ export const api = {
     request<{ status: string; version: number; auth_reset: boolean }>("/api/config/reset", {
       method: "POST",
       body: JSON.stringify({ reason }),
+    }),
+
+  // Wi-Fi scan (station uplink picker)
+  scanWifi: () =>
+    request<{ networks: WifiScanNetwork[] }>("/api/wifi/scan", {
+      method: "POST",
     }),
 
   // History & Audit

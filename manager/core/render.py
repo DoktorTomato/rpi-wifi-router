@@ -19,6 +19,19 @@ class Rendered:
     content: bytes
 
 
+def keyfile_string(value: str) -> str:
+    """Escape a value for a NetworkManager keyfile (GLib key file syntax).
+
+    GLib strips unescaped leading and trailing spaces, so every space is written as \\s.
+    """
+    return value.replace("\\", "\\\\").replace(" ", "\\s")
+
+
+def ssid_bytes(value: str) -> str:
+    """SSID as the keyfile byte list ("72;105;"), which needs no escaping for any character."""
+    return "".join("%d;" % b for b in value.encode("utf-8"))
+
+
 def render(doc: dict) -> List[Rendered]:
     """Files for the active mode of a validated document."""
     env = Environment(
@@ -29,6 +42,8 @@ def render(doc: dict) -> List[Rendered]:
         lstrip_blocks=True,
         autoescape=False,
     )
+    env.filters["keyfile_string"] = keyfile_string
+    env.filters["ssid_bytes"] = ssid_bytes
     model = derive(doc)
     return [
         Rendered(f.path, f.perms, env.get_template(f.template).render(**model).encode("utf-8"))

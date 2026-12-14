@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from conftest import DEFAULT, bridge, router
+from conftest import DEFAULT, bridge, router, station
 from manager.paths import DEFAULT_DB, DEFAULT_RESET_FLAG, DEFAULT_SOCKET, Paths
 from manager.storage.secrets import (
     apply_config_input,
@@ -55,6 +55,24 @@ def test_mask_and_preserve_secrets():
     assert replaced["profiles"]["router"]["wifi"]["passphrase"] == "super-secret-pass"
     assert "psk_set" not in replaced["profiles"]["router"]["wifi"]
     assert strip_masked_markers(masked)["profiles"]["router"]["wifi"].get("psk_set") is None
+
+
+def test_uplink_passphrase_is_masked_and_preserved():
+    doc = station(uplink={"ssid": "Home", "security": "wpa2-psk", "passphrase": "uplink-secret"})
+    masked = mask_secrets(doc)
+    uplink = masked["profiles"]["station"]["uplink"]
+    assert uplink["psk_set"] is True and "passphrase" not in uplink
+    assert "uplink-secret" not in str(masked)
+
+    replaced = apply_config_input(doc, masked, replace=True)
+    assert replaced["profiles"]["station"]["uplink"]["passphrase"] == "uplink-secret"
+
+    masked["profiles"]["station"]["uplink"]["security"] = "open"
+    reopened = apply_config_input(doc, masked, replace=True)
+    assert "passphrase" not in reopened["profiles"]["station"]["uplink"]
+
+    merged = apply_config_input(doc, {"profiles": {"station": {"uplink": {"security": "open"}}}})
+    assert "passphrase" not in merged["profiles"]["station"]["uplink"]
 
 
 def test_is_using_default_passphrase():
