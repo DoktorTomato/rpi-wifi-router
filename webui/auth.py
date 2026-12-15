@@ -24,6 +24,10 @@ _SCRYPT_P = 1
 _SCRYPT_DKLEN = 32
 
 
+class AuthStoreError(RuntimeError):
+    """Raised when the persistent admin credential store is damaged or unreadable."""
+
+
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -98,14 +102,34 @@ class AuthStore:
         return record
 
     def _load_or_init(self) -> dict:
-        if self.path.exists():
-            try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and "salt" in data and "hash" in data:
-                    return data
-            except (OSError, ValueError):
-                pass
-        return self._write_record(DEFAULT_ADMIN_PASSWORD, is_default=True)
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return self._write_record(DEFAULT_ADMIN_PASSWORD, is_default=True)
+        except OSError as exc:
+            raise AuthStoreError("Cannot read authentication store %s: %s" % (self.path, exc)) from exc
+
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise AuthStoreError("Authentication store %s contains invalid JSON" % self.path) from exc
+
+        if not isinstance(data, dict):
+            raise AuthStoreError("Authentication store %s must contain a JSON object" % self.path)
+
+        salt_hex = data.get("salt")
+        hash_hex = data.get("hash")
+        if not isinstance(salt_hex, str) or not isinstance(hash_hex, str) or not salt_hex or not hash_hex:
+            raise AuthStoreError("Authentication store %s is missing valid credentials" % self.path)
+        try:
+            salt_bytes = bytes.fromhex(salt_hex)
+            hash_bytes = bytes.fromhex(hash_hex)
+        except ValueError as exc:
+            raise AuthStoreError("Authentication store %s has malformed credential hashes" % self.path) from exc
+        if not salt_bytes or not hash_bytes:
+            raise AuthStoreError("Authentication store %s has empty credentials" % self.path)
+
+        return data
 
     def ensure_initialized(self) -> None:
         with self._lock:
@@ -115,6 +139,12 @@ class AuthStore:
         with self._lock:
             record = self._load_or_init()
             return bool(record.get("is_default", False))
+
+    def credential_fingerprint(self) -> str:
+        """Return a stable fingerprint of the currently stored credential record."""
+        with self._lock:
+            record = self._load_or_init()
+            return "%s:%s" % (record["salt"], record["hash"])
 
     def verify(self, password: str) -> bool:
         if not isinstance(password, str) or not password:
@@ -148,6 +178,7 @@ class Session:
     username: str
     created_at: float
     expires_at: float
+    credential_fingerprint: Optional[str] = None
 
 
 class SessionManager:
@@ -164,7 +195,7 @@ class SessionManager:
         for tok in expired:
             del self._sessions[tok]
 
-    def create(self, username: str = "admin") -> Session:
+    def create(self, username: str = "admin", *, credential_fingerprint: Optional[str] = None) -> Session:
         now = self._clock()
         token = secrets.token_urlsafe(32)
         sess = Session(
@@ -172,6 +203,7 @@ class SessionManager:
             username=username,
             created_at=now,
             expires_at=now + self.ttl_seconds,
+            credential_fingerprint=credential_fingerprint,
         )
         with self._lock:
             self._prune_locked(now)

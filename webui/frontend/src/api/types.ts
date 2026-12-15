@@ -215,6 +215,7 @@ export interface ConfigGetResponse {
   config: RouterConfigDocument;
   setup_completed: boolean;
   using_default_passphrase: boolean;
+  default_passphrase_profiles?: Record<string, boolean>;
   needs_setup: boolean;
 }
 

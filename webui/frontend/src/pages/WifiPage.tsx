@@ -8,6 +8,8 @@ import { useStatus } from "../context/StatusContext";
 import { useApplyWorkflow } from "../hooks/useApplyWorkflow";
 import { problemFor } from "../utils/format";
 
+const DEFAULT_WIFI_PSK = "rpi-router-setup";
+
 export function WifiPage() {
   const { status, capabilities: globalCaps, refreshCapabilities } = useStatus();
   const workflow = useApplyWorkflow();
@@ -81,11 +83,21 @@ export function WifiPage() {
   const selectedChannelInfo = channelOptions.find((c) => c.channel === channel);
   const activeMode = cfgData?.config.active_mode ?? status?.mode ?? "router";
   const editingActive = selectedProfile === activeMode;
+  const selectedUsesDefaultPsk = cfgData?.default_passphrase_profiles?.[selectedProfile] ?? false;
   const wifiBasePath = `profiles.${selectedProfile}.wifi`;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cfgData) return;
+    if (passphrase === DEFAULT_WIFI_PSK) {
+      workflow.setProblems([
+        {
+          path: `${wifiBasePath}.passphrase`,
+          message: "Please choose a passphrase other than the factory default.",
+        },
+      ]);
+      return;
+    }
 
     const wifiPatch: Record<string, unknown> = {
       ssid: ssid.trim(),
@@ -170,6 +182,16 @@ export function WifiPage() {
             </StatusPill>
           }
         >
+          {selectedUsesDefaultPsk && (
+            <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <p>
+                The <span className="font-semibold capitalize">{selectedProfile}</span> profile still uses the factory
+                default Wi-Fi passphrase (<code className="font-mono">rpi-router-setup</code>). Enter a new passphrase
+                below before using this mode.
+              </p>
+            </div>
+          )}
           <div className="grid gap-5 sm:grid-cols-2">
             <Field
               label="Network Name (SSID)"
@@ -192,9 +214,11 @@ export function WifiPage() {
               label="WPA2-PSK Passphrase"
               htmlFor="wifi-psk"
               hint={
-                cfgData.config.profiles[selectedProfile].wifi.psk_set
-                  ? "Passphrase is stored securely in the manager database. Leave blank to keep current."
-                  : "8–63 printable ASCII characters."
+                selectedUsesDefaultPsk
+                  ? "Currently set to the factory default. Enter a new 8–63 character passphrase."
+                  : cfgData.config.profiles[selectedProfile].wifi.psk_set
+                    ? "Passphrase is stored securely in the manager database. Leave blank to keep current."
+                    : "8–63 printable ASCII characters."
               }
               error={problemFor(workflow.problems, `${wifiBasePath}.passphrase`)}
             >

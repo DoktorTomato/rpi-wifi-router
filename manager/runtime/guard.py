@@ -25,8 +25,13 @@ from ..errors import (
     PendingConfirmError,
     ValidationError,
 )
-from ..paths import Paths
-from ..storage.secrets import apply_config_input, is_using_default_passphrase, mask_secrets
+from ..paths import Paths, reset_web_auth_file
+from ..storage.secrets import (
+    apply_config_input,
+    default_passphrase_profiles,
+    is_using_default_passphrase,
+    mask_secrets,
+)
 from ..storage.store import ConfigStore, PendingConfirm, Snapshot, format_iso, parse_iso, utc_now
 from .apply import execute_plan
 from .capabilities import build_capabilities
@@ -241,11 +246,13 @@ class ConfigManager:
         current = self.store.get_current()
         state = self.store.get_state()
         using_default = is_using_default_passphrase(current.document, self.default_doc)
+        default_profiles = default_passphrase_profiles(current.document, self.default_doc)
         return {
             "version": current.id,
             "config": mask_secrets(current.document),
             "setup_completed": state.setup_completed,
             "using_default_passphrase": using_default,
+            "default_passphrase_profiles": default_profiles,
             "needs_setup": (not state.setup_completed) or using_default,
         }
 
@@ -567,6 +574,7 @@ class ConfigManager:
                 )
                 raise
 
+            auth_reset = reset_web_auth_file(self.paths.web_auth_file)
             snap = self.store.record_committed(
                 self.default_doc,
                 new_hashes,
@@ -581,6 +589,6 @@ class ConfigManager:
                 "reset",
                 actor=actor,
                 reason=reason or "factory reset",
-                details={"version": snap.id},
+                details={"version": snap.id, "auth_reset": auth_reset},
             )
-            return {"status": "reset", "version": snap.id}
+            return {"status": "reset", "version": snap.id, "auth_reset": auth_reset}

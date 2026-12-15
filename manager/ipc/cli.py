@@ -154,6 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", help="Path to SQLite state database")
     parser.add_argument("--reset-flag", help="Path to boot partition factory-reset flag file")
     parser.add_argument("--default-config", help="Path to default.json")
+    parser.add_argument("--web-auth-file", help="Path to Web UI auth.json reset during factory reset")
     parser.add_argument("--tcp", help="Use TCP HOST:PORT instead of a Unix domain socket (dev/Windows)")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging")
 
@@ -227,6 +228,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         db=args.db,
         reset_flag=args.reset_flag,
         default_config=args.default_config,
+        web_auth_file=args.web_auth_file,
     )
 
     try:

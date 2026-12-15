@@ -1,6 +1,7 @@
 """FastAPI dependency helpers for auth, CSRF protection, and manager IPC."""
 from __future__ import annotations
 
+import hmac
 from typing import Optional
 from urllib.parse import urlparse
 
@@ -39,7 +40,15 @@ def get_optional_session(request: Request) -> Optional[Session]:
     settings = get_settings(request)
     sessions = get_session_manager(request)
     token = request.cookies.get(settings.cookie_name)
-    return sessions.get(token)
+    session = sessions.get(token)
+    if session is None:
+        return None
+    if session.credential_fingerprint is not None:
+        auth_store = get_auth_store(request)
+        if not hmac.compare_digest(session.credential_fingerprint, auth_store.credential_fingerprint()):
+            sessions.delete(token)
+            return None
+    return session
 
 
 def require_auth(request: Request) -> Session:

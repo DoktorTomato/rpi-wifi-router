@@ -19,6 +19,8 @@ from manager.errors import (
     ValidationError,
 )
 
+from .auth import AuthStoreError
+
 
 class ApiError(Exception):
     """Structured HTTP error raised by Web UI routes and dependencies."""
@@ -83,3 +85,16 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def _handle_manager_error(_request: Request, exc: ManagerError) -> JSONResponse:
         status_code, content = map_manager_error(exc)
         return JSONResponse(status_code=status_code, content=content)
+
+    @app.exception_handler(AuthStoreError)
+    async def _handle_auth_store_error(_request: Request, exc: AuthStoreError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error_type": "AUTH_STORE_ERROR",
+                "message": (
+                    "Authentication store is corrupted or unreadable. "
+                    "Use factory reset or CLI reset-password to recover."
+                ),
+            },
+        )

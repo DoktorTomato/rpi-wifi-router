@@ -24,7 +24,12 @@ CSRF_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
 
 @asynccontextmanager
 async def _running_stack(tmp_path: Path, *, build_static: bool = False):
-    paths = Paths.resolve(state_dir=tmp_path / "manager")
+    web_state_dir = tmp_path / "web"
+    paths = Paths.resolve(
+        state_dir=tmp_path / "manager",
+        reset_flag=tmp_path / "factory-reset",
+        web_auth_file=web_state_dir / "auth.json",
+    )
     adapter = FakeAdapter(capabilities=Capabilities(ap=True, dfs=False))
     static_dir = tmp_path / "static"
     if build_static:
@@ -41,7 +46,7 @@ async def _running_stack(tmp_path: Path, *, build_static: bool = False):
             settings = WebSettings(
                 host="127.0.0.1",
                 port=8000,
-                state_dir=tmp_path / "web",
+                state_dir=web_state_dir,
                 manager_tcp=server.bound_tcp,
                 static_dir=static_dir,
             )
@@ -306,3 +311,88 @@ def test_manager_unavailable_maps_to_503_and_spa_routing(tmp_path: Path):
             assert "console.log" in asset.text
 
     asyncio.run(scenario())
+
+
+def test_default_passphrase_profiles_tracked_per_mode(tmp_path: Path):
+    async def scenario():
+        async with _running_stack(tmp_path) as (http, _app):
+            await _login(http)
+            cfg0 = (await http.get("/api/config")).json()
+            assert cfg0["using_default_passphrase"] is True
+            assert cfg0["default_passphrase_profiles"] == {"router": True, "bridge": True}
+
+            # Change ONLY router passphrase; bridge must still report default passphrase
+            res = await http.post(
+                "/api/config/apply",
+                json={
+                    "patch": {"profiles": {"router": {"wifi": {"passphrase": "RouterCustomPass123"}}}},
+                    "complete_setup": True,
+                },
+                headers=CSRF_HEADERS,
+            )
+            assert res.status_code == 200
+            await http.post("/api/config/confirm", json={"token": res.json()["confirm_token"]}, headers=CSRF_HEADERS)
+
+            cfg1 = (await http.get("/api/config")).json()
+            assert cfg1["using_default_passphrase"] is False
+            assert cfg1["default_passphrase_profiles"] == {"router": False, "bridge": True}
+
+            # Change bridge passphrase too -> both profiles non-default
+            res2 = await http.post(
+                "/api/config/apply",
+                json={"patch": {"profiles": {"bridge": {"wifi": {"passphrase": "BridgeCustomPass456"}}}}},
+                headers=CSRF_HEADERS,
+            )
+            assert res2.status_code == 200
+            cfg2 = (await http.get("/api/config")).json()
+            assert cfg2["default_passphrase_profiles"] == {"router": False, "bridge": False}
+
+    asyncio.run(scenario())
+
+
+def test_cli_and_boot_flag_reset_admin_password_and_invalidate_session(tmp_path: Path):
+    async def scenario():
+        async with _running_stack(tmp_path) as (http, app):
+            await _login(http)
+            # Change admin password away from default
+            pw = await http.post(
+                "/api/auth/password",
+                json={"current_password": "admin", "new_password": "ForgottenAdmin99"},
+                headers=CSRF_HEADERS,
+            )
+            assert pw.status_code == 200
+            assert app.state.auth_store.is_default_password() is False
+
+            # Simulate CLI `python -m manager reset` directly over RPC (bypassing Web UI /api/config/reset)
+            rpc_reset = await app.state.manager_client.reset(actor="cli", reason="cli factory reset")
+            assert rpc_reset["status"] == "reset"
+            assert rpc_reset["auth_reset"] is True
+
+            # Active Web UI session is invalidated immediately and password is back to "admin"
+            st = await http.get("/api/status")
+            assert st.status_code == 401
+            assert app.state.auth_store.is_default_password() is True
+            assert app.state.auth_store.verify("ForgottenAdmin99") is False
+            await _login(http, "admin")
+
+    asyncio.run(scenario())
+
+    # Now test boot-partition factory-reset flag independently
+    boot_web_dir = tmp_path / "boot-web"
+    auth_store = AuthStore(boot_web_dir / "auth.json")
+    auth_store.set_password("AnotherForgottenPass")
+    assert auth_store.is_default_password() is False
+
+    boot_paths = Paths.resolve(
+        state_dir=tmp_path / "boot-mgr",
+        reset_flag=tmp_path / "boot-factory-reset",
+        web_auth_file=auth_store.path,
+    )
+    boot_paths.reset_flag.write_text("reset\n", encoding="utf-8")
+    with ConfigStore(boot_paths.db) as store:
+        res = boot_recover(store, FakeAdapter(), paths=boot_paths)
+        assert res["action"] == "boot_reset"
+        assert res["auth_reset"] is True
+    assert not auth_store.path.exists()
+    assert auth_store.is_default_password() is True
+    assert auth_store.verify("admin") is True

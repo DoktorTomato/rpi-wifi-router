@@ -115,6 +115,20 @@ export function SetupWizardPage() {
 
   const channelOptions = useMemo(() => caps?.wifi.channels[band] ?? [], [caps, band]);
 
+  const selectedModeUsesDefaultPsk = cfgData
+    ? (cfgData.default_passphrase_profiles?.[mode] ?? cfgData.using_default_passphrase)
+    : true;
+
+  const handleSelectMode = (nextMode: "router" | "bridge") => {
+    setMode(nextMode);
+    setWifiStepError(null);
+    if (!cfgData) return;
+    const nextWifi = cfgData.config.profiles[nextMode].wifi;
+    setSsid(nextWifi.ssid === "RPi-Router-Setup" ? "My-RPi-Router" : nextWifi.ssid);
+    setBand(nextWifi.band);
+    setChannel(nextWifi.channel);
+  };
+
   const buildPatch = (): Record<string, unknown> => {
     const wifiPatch: Record<string, unknown> = {
       ssid: ssid.trim(),
@@ -218,8 +232,11 @@ export function SetupWizardPage() {
       setWifiStepError("Wi-Fi SSID is required.");
       return;
     }
-    if (cfgData?.using_default_passphrase && !wifiPsk) {
-      setWifiStepError("You must replace the default factory Wi-Fi passphrase during Quick Setup.");
+    if (selectedModeUsesDefaultPsk && !wifiPsk) {
+      const modeLabel = mode === "bridge" ? "Bridge" : "Router";
+      setWifiStepError(
+        `You must set a new Wi-Fi passphrase for ${modeLabel} mode (it still uses the factory default).`,
+      );
       return;
     }
     if (wifiPsk && (wifiPsk.length < 8 || wifiPsk.length > 63)) {
@@ -426,7 +443,7 @@ export function SetupWizardPage() {
           <div className="grid gap-4 sm:grid-cols-3">
             <button
               type="button"
-              onClick={() => setMode("router")}
+              onClick={() => handleSelectMode("router")}
               className={`rounded-xl border p-4 text-left transition ${
                 mode === "router"
                   ? "border-indigo-500 bg-indigo-50/50 ring-1 ring-indigo-500"
@@ -442,7 +459,7 @@ export function SetupWizardPage() {
 
             <button
               type="button"
-              onClick={() => setMode("bridge")}
+              onClick={() => handleSelectMode("bridge")}
               className={`rounded-xl border p-4 text-left transition ${
                 mode === "bridge"
                   ? "border-indigo-500 bg-indigo-50/50 ring-1 ring-indigo-500"
@@ -509,9 +526,9 @@ export function SetupWizardPage() {
               label="Wi-Fi Passphrase (WPA2-PSK)"
               htmlFor="wiz-psk"
               hint={
-                cfgData.using_default_passphrase
-                  ? "Required: must be 8–63 characters and different from factory default."
-                  : "Leave blank to keep your existing passphrase, or enter a new one."
+                selectedModeUsesDefaultPsk
+                  ? `Required: ${mode === "bridge" ? "Bridge" : "Router"} mode still uses the factory default passphrase. Enter 8–63 characters.`
+                  : "Leave blank to keep this profile's existing passphrase, or enter a new one."
               }
             >
               <div className="relative">

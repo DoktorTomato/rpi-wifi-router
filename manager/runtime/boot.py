@@ -12,7 +12,7 @@ from ..core.migrate import migrate
 from ..core.plan import make_plan
 from ..core.validate import validate
 from ..errors import ApplyError, ConfigError
-from ..paths import Paths
+from ..paths import Paths, reset_web_auth_file
 from ..storage.store import BootRecovery, ConfigStore
 from .apply import execute_plan
 
@@ -102,6 +102,7 @@ def boot_recover(
         if attempt.hashes is None:
             store.append_audit("boot_reset", "failed", actor="boot", reason="factory-reset flag")
             raise ApplyError("factory reset on boot failed", stage="boot_reset", rolled_back=False)
+        auth_reset = reset_web_auth_file(resolved.web_auth_file)
         snap = store.record_committed(
             defaults,
             attempt.hashes,
@@ -110,8 +111,14 @@ def boot_recover(
             set_lkg=True,
             reset_setup=True,
         )
-        store.append_audit("boot_reset", "reset", actor="boot", reason="factory-reset flag", details={"version": snap.id})
-        return {"action": "boot_reset", "version": snap.id, "mode": snap.active_mode}
+        store.append_audit(
+            "boot_reset",
+            "reset",
+            actor="boot",
+            reason="factory-reset flag",
+            details={"version": snap.id, "auth_reset": auth_reset},
+        )
+        return {"action": "boot_reset", "version": snap.id, "mode": snap.active_mode, "auth_reset": auth_reset}
 
     # 2. Any pending_confirm interrupted by reboot counts as unconfirmed and is rolled back
     state = store.get_state()

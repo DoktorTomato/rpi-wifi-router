@@ -58,11 +58,8 @@ def apply_config_input(current: dict, payload: Any, *, replace: bool = False) ->
     return result
 
 
-def is_using_default_passphrase(doc: dict, default_doc: dict) -> bool:
-    """True when the active profile still uses the factory default Wi-Fi passphrase."""
-    mode = doc.get("active_mode")
-    if not isinstance(mode, str):
-        return False
+def is_profile_using_default_passphrase(doc: dict, default_doc: dict, mode: str) -> bool:
+    """True when the specified profile still uses the factory default Wi-Fi passphrase."""
     cur_wifi = (doc.get("profiles") or {}).get(mode, {}).get("wifi")
     def_wifi = (default_doc.get("profiles") or {}).get(mode, {}).get("wifi")
     if not isinstance(cur_wifi, dict) or not isinstance(def_wifi, dict):
@@ -70,3 +67,19 @@ def is_using_default_passphrase(doc: dict, default_doc: dict) -> bool:
     cur_psk = cur_wifi.get("passphrase")
     def_psk = def_wifi.get("passphrase")
     return isinstance(cur_psk, str) and isinstance(def_psk, str) and cur_psk == def_psk
+
+
+def default_passphrase_profiles(doc: dict, default_doc: dict) -> dict[str, bool]:
+    """Return a per-profile map indicating which profiles still use the factory Wi-Fi passphrase."""
+    return {
+        mode: is_profile_using_default_passphrase(doc, default_doc, mode)
+        for mode, _ in _iter_wifi_sections(default_doc)
+    }
+
+
+def is_using_default_passphrase(doc: dict, default_doc: dict) -> bool:
+    """True when the active profile still uses the factory default Wi-Fi passphrase."""
+    mode = doc.get("active_mode")
+    if not isinstance(mode, str):
+        return False
+    return is_profile_using_default_passphrase(doc, default_doc, mode)

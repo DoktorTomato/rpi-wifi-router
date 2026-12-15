@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Cpu,
+  Eye,
+  EyeOff,
   Lock,
   Plus,
   Radio,
@@ -23,6 +26,8 @@ import { Field, SectionCard, StatusPill, ValidationSummary, inputClass } from ".
 import { useStatus } from "../context/StatusContext";
 import { useApplyWorkflow } from "../hooks/useApplyWorkflow";
 import { problemFor } from "../utils/format";
+
+const DEFAULT_WIFI_PSK = "rpi-router-setup";
 
 function cleanIpList(raw: string): string[] {
   return raw
@@ -46,6 +51,13 @@ export function NetworkPage() {
   // Bridge profile draft
   const [bridgeDraft, setBridgeDraft] = useState<BridgeProfile | null>(null);
   const [bridgeDnsText, setBridgeDnsText] = useState("");
+
+  // Modal state when switching to a mode that still uses the factory default Wi-Fi passphrase
+  const [switchPskTarget, setSwitchPskTarget] = useState<"router" | "bridge" | null>(null);
+  const [switchSsid, setSwitchSsid] = useState("");
+  const [switchPsk, setSwitchPsk] = useState("");
+  const [showSwitchPsk, setShowSwitchPsk] = useState(false);
+  const [switchPskError, setSwitchPskError] = useState<string | null>(null);
 
   const hydrate = (data: ConfigGetResponse, keepTab?: "router" | "bridge") => {
     const r = structuredClone(data.config.profiles.router);
@@ -80,8 +92,10 @@ export function NetworkPage() {
   const confirmTimeout = cfgData.config.shared.confirm_timeout;
   const hostname = cfgData.config.shared.hostname;
 
-  const handleModeActivate = async (targetMode: "router" | "bridge") => {
-    if (targetMode === activeMode) return;
+  const submitModeSwitch = async (
+    targetMode: "router" | "bridge",
+    wifiOverride?: { ssid: string; passphrase: string },
+  ) => {
     const targetLanIp = cfgData.config.profiles.router.lan.address;
     const targetBridge = cfgData.config.profiles.bridge.management;
     const bridgeUrl =
@@ -89,31 +103,78 @@ export function NetworkPage() {
         ? `http://${targetBridge.address}`
         : `http://${hostname}.local`;
 
-    await workflow.submitPatch(
-      { active_mode: targetMode },
-      {
-        confirmTimeout,
-        reason: `Switched operation mode to ${targetMode}`,
-        reconnectTitle: `Switching to ${targetMode === "router" ? "Router" : "Bridge"} Mode`,
-        reconnectPreview:
-          targetMode === "bridge"
-            ? [
-                `Connect to Wi-Fi "${cfgData.config.profiles.bridge.wifi.ssid}" or the upstream Ethernet network.`,
-                `Open ${bridgeUrl} (your router will get its management IP from ${
-                  targetBridge.method === "static" ? "its static bridge address" : "upstream DHCP"
-                }).`,
-                "Click Confirm & Keep in the amber banner to finalize Bridge mode.",
-              ]
-            : [
-                `Connect to Wi-Fi "${cfgData.config.profiles.router.wifi.ssid}".`,
-                `Open http://${targetLanIp} and click Confirm & Keep to finalize Router mode.`,
-              ],
-        newUrl: targetMode === "bridge" ? bridgeUrl : `http://${targetLanIp}`,
-        onSuccess: async () => {
-          await loadConfig(targetMode);
+    const targetSsid = wifiOverride?.ssid ?? cfgData.config.profiles[targetMode].wifi.ssid;
+    const patch: Record<string, unknown> = { active_mode: targetMode };
+    if (wifiOverride) {
+      patch.profiles = {
+        [targetMode]: {
+          wifi: {
+            ssid: wifiOverride.ssid,
+            passphrase: wifiOverride.passphrase,
+          },
         },
+      };
+    }
+
+    await workflow.submitPatch(patch, {
+      confirmTimeout,
+      reason: `Switched operation mode to ${targetMode}`,
+      reconnectTitle: `Switching to ${targetMode === "router" ? "Router" : "Bridge"} Mode`,
+      reconnectPreview:
+        targetMode === "bridge"
+          ? [
+              `Connect to Wi-Fi "${targetSsid}"${wifiOverride ? " using your new passphrase" : ""} or the upstream Ethernet network.`,
+              `Open ${bridgeUrl} (your router will get its management IP from ${
+                targetBridge.method === "static" ? "its static bridge address" : "upstream DHCP"
+              }).`,
+              "Click Confirm & Keep in the amber banner to finalize Bridge mode.",
+            ]
+          : [
+              `Connect to Wi-Fi "${targetSsid}"${wifiOverride ? " using your new passphrase" : ""}.`,
+              `Open http://${targetLanIp} and click Confirm & Keep to finalize Router mode.`,
+            ],
+      newUrl: targetMode === "bridge" ? bridgeUrl : `http://${targetLanIp}`,
+      onSuccess: async () => {
+        await loadConfig(targetMode);
       },
-    );
+    });
+  };
+
+  const handleModeActivate = async (targetMode: "router" | "bridge") => {
+    if (targetMode === activeMode) return;
+    const targetUsesDefaultPsk = cfgData.default_passphrase_profiles?.[targetMode] ?? false;
+    if (targetUsesDefaultPsk) {
+      const targetWifi = cfgData.config.profiles[targetMode].wifi;
+      setSwitchSsid(targetWifi.ssid === "RPi-Router-Setup" ? "My-RPi-Router" : targetWifi.ssid);
+      setSwitchPsk("");
+      setShowSwitchPsk(false);
+      setSwitchPskError(null);
+      setSwitchPskTarget(targetMode);
+      return;
+    }
+    await submitModeSwitch(targetMode);
+  };
+
+  const handleConfirmSwitchWithPsk = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!switchPskTarget) return;
+    setSwitchPskError(null);
+    const trimmedSsid = switchSsid.trim();
+    if (!trimmedSsid) {
+      setSwitchPskError("Wi-Fi SSID is required.");
+      return;
+    }
+    if (switchPsk.length < 8 || switchPsk.length > 63) {
+      setSwitchPskError("Wi-Fi passphrase must be between 8 and 63 ASCII characters.");
+      return;
+    }
+    if (switchPsk === DEFAULT_WIFI_PSK) {
+      setSwitchPskError("Please choose a passphrase other than the factory default.");
+      return;
+    }
+    const target = switchPskTarget;
+    setSwitchPskTarget(null);
+    await submitModeSwitch(target, { ssid: trimmedSsid, passphrase: switchPsk });
   };
 
   const handleSaveRouter = async (e: React.FormEvent) => {
@@ -1152,6 +1213,91 @@ export function NetworkPage() {
             </div>
           </SectionCard>
         </form>
+      )}
+
+      {switchPskTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={handleConfirmSwitchWithPsk}
+            className="w-full max-w-md rounded-2xl border border-amber-200 bg-white p-6 shadow-2xl"
+          >
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg bg-amber-100 p-2 text-amber-800">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Set Wi-Fi Passphrase for {switchPskTarget === "bridge" ? "Bridge" : "Router"} Mode
+                </h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  The {switchPskTarget} profile still uses the factory default Wi-Fi passphrase (
+                  <code className="font-mono">rpi-router-setup</code>). Set a secure passphrase before switching modes.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <Field label="Wi-Fi Network Name (SSID)" htmlFor="switch-mode-ssid">
+                <input
+                  id="switch-mode-ssid"
+                  type="text"
+                  required
+                  maxLength={32}
+                  value={switchSsid}
+                  onChange={(e) => setSwitchSsid(e.target.value)}
+                  className={inputClass()}
+                />
+              </Field>
+              <Field
+                label="New Wi-Fi Passphrase (WPA2-PSK)"
+                htmlFor="switch-mode-psk"
+                hint="8–63 printable ASCII characters; cannot be the factory default."
+              >
+                <div className="relative">
+                  <input
+                    id="switch-mode-psk"
+                    type={showSwitchPsk ? "text" : "password"}
+                    required
+                    value={switchPsk}
+                    onChange={(e) => setSwitchPsk(e.target.value)}
+                    placeholder="Enter strong Wi-Fi passphrase"
+                    className={`${inputClass()} pr-10`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSwitchPsk((v) => !v)}
+                    className="absolute right-2.5 top-2 rounded p-0.5 text-slate-400 hover:text-slate-600"
+                    aria-label="Toggle passphrase visibility"
+                  >
+                    {showSwitchPsk ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </Field>
+            </div>
+
+            {switchPskError && (
+              <p className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+                {switchPskError}
+              </p>
+            )}
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSwitchPskTarget(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+              >
+                Continue Switch
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       <RiskConfirmModal

@@ -10,7 +10,7 @@ import pytest
 from manager.ipc.client import ManagerClient
 from webui.__main__ import main as webui_main
 from webui.app import create_app
-from webui.auth import DEFAULT_ADMIN_PASSWORD, AuthStore, LoginRateLimiter, SessionManager
+from webui.auth import DEFAULT_ADMIN_PASSWORD, AuthStore, AuthStoreError, LoginRateLimiter, SessionManager
 from webui.config import WebSettings
 
 CSRF_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
@@ -183,3 +183,66 @@ def test_cli_reset_password(tmp_path: Path):
     rc = webui_main(["--state-dir", str(state_dir), "reset-password"])
     assert rc == 0
     assert AuthStore(state_dir / "auth.json").is_default_password() is True
+
+
+@pytest.mark.parametrize("corrupt_payload", [
+    "{not valid json",
+    "",
+    "[]",
+    "{}",
+    '{"salt": "not-hex", "hash": "1234"}',
+    '{"salt": "", "hash": ""}',
+])
+def test_damaged_auth_json_fails_closed_without_resetting_to_admin(tmp_path: Path, corrupt_payload: str):
+    app = _make_app(tmp_path)
+    auth_file = app.state.settings.auth_file
+    app.state.auth_store.set_password("StrongPassword99")
+
+    # Corrupt auth.json on disk
+    auth_file.write_text(corrupt_payload, encoding="utf-8")
+
+    # Store methods must fail closed and NEVER overwrite auth.json with "admin"
+    with pytest.raises(AuthStoreError):
+        app.state.auth_store.verify("admin")
+    with pytest.raises(AuthStoreError):
+        app.state.auth_store.is_default_password()
+    assert auth_file.read_text(encoding="utf-8") == corrupt_payload
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://router.local") as client:
+            resp = await client.post("/api/auth/login", json={"password": "admin"}, headers=CSRF_HEADERS)
+            assert resp.status_code == 503
+            assert resp.json()["error_type"] == "AUTH_STORE_ERROR"
+
+    asyncio.run(scenario())
+    assert auth_file.read_text(encoding="utf-8") == corrupt_payload
+
+
+def test_unreadable_auth_json_fails_closed_without_resetting_to_admin(tmp_path: Path, monkeypatch):
+    app = _make_app(tmp_path)
+    auth_file = app.state.settings.auth_file
+    app.state.auth_store.set_password("StrongPassword99")
+    original_bytes = auth_file.read_bytes()
+
+    real_read_text = Path.read_text
+
+    def deny_auth_read(self: Path, *args, **kwargs):
+        if self == auth_file:
+            raise PermissionError("Access denied")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deny_auth_read)
+
+    with pytest.raises(AuthStoreError):
+        app.state.auth_store.verify("admin")
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://router.local") as client:
+            resp = await client.post("/api/auth/login", json={"password": "admin"}, headers=CSRF_HEADERS)
+            assert resp.status_code == 503
+            assert resp.json()["error_type"] == "AUTH_STORE_ERROR"
+
+    asyncio.run(scenario())
+    assert auth_file.read_bytes() == original_bytes

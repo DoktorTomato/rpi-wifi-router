@@ -93,7 +93,7 @@ async def auth_login(
     if old_token:
         sessions.delete(old_token)
 
-    session = sessions.create("admin")
+    session = sessions.create("admin", credential_fingerprint=auth_store.credential_fingerprint())
     _set_session_cookie(response, settings, session.token)
     return {
         "authenticated": True,
@@ -132,6 +132,6 @@ async def auth_change_password(
         raise ApiError(422, "INVALID_PASSWORD", str(exc)) from exc
 
     sessions.clear_all()
-    fresh = sessions.create("admin")
+    fresh = sessions.create("admin", credential_fingerprint=auth_store.credential_fingerprint())
     _set_session_cookie(response, settings, fresh.token)
     return {"ok": True, "password_is_default": False}
