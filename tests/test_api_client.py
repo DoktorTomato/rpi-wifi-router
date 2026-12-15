@@ -81,12 +81,12 @@ def test_full_rpc_lifecycle_end_to_end(tmp_path):
                     assert "passphrase" not in cfg["config"]["profiles"]["router"]["wifi"]
                     assert cfg["config"]["profiles"]["router"]["wifi"]["psk_set"] is True
 
-                    # 2. Capabilities report router/bridge/station supported, iot unsupported
+                    # 2. Capabilities report router/bridge/station and iot supported
                     caps = await client.capabilities()
                     assert caps["modes"]["router"]["supported"] is True
                     assert caps["modes"]["bridge"]["supported"] is True
                     assert caps["modes"]["station"]["supported"] is True
-                    assert caps["features"]["iot"]["supported"] is False
+                    assert caps["features"]["iot"]["supported"] is True
                     assert caps["wifi"]["country"] == "UA"
 
                     # 3. Validate invalid and valid patches

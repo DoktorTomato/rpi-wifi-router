@@ -11,6 +11,9 @@ ROUTER = ("router",)
 BRIDGE = ("bridge",)
 STATION = ("station",)
 
+# MAC addresses of connected IoT devices, for dnsmasq. Written at run time, so it lives in /run.
+IOT_HOSTS_PATH = "/run/rpi-router-iot-hosts"
+
 
 @dataclass(frozen=True)
 class ManagedFile:
@@ -19,6 +22,7 @@ class ManagedFile:
     service: str
     perms: int = 0o644
     systemd: bool = False  # needs daemon-reload
+    when: str = ""  # model key that must be set, for files of an optional feature
 
     @property
     def path(self) -> str:
@@ -39,9 +43,16 @@ FILES = (
     ManagedFile("etc/sysctl.d/99-router-forward.conf", ALL, "sysctl"),
     ManagedFile("etc/default/hostapd", AP, "hostapd"),
     ManagedFile("etc/hostapd/hostapd.conf", AP, "hostapd", 0o600),
+    ManagedFile("etc/hostapd/hostapd.wpa_psk", ROUTER, "hostapd", 0o600, when="iot"),
     ManagedFile("etc/systemd/system/hostapd.service.d/lan-ip.conf", ROUTER, "hostapd", systemd=True),
+    ManagedFile(
+        "etc/systemd/system/hostapd.service.d/wifi-isolation.conf", ROUTER, "hostapd", systemd=True, when="iot"
+    ),
     ManagedFile("etc/dnsmasq.d/router.conf", ROUTED, "dnsmasq"),
     ManagedFile("etc/systemd/system/dnsmasq.service.d/after-hostapd.conf", ROUTER, "dnsmasq", systemd=True),
+    ManagedFile(
+        "etc/systemd/system/dnsmasq.service.d/keep-running.conf", ROUTER, "dnsmasq", systemd=True, when="iot"
+    ),
     ManagedFile("etc/nftables.conf", ALL, "nftables"),
 )
 

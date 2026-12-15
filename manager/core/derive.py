@@ -1,9 +1,13 @@
 """Turn a valid document into the render model. Only effective settings are kept."""
 from __future__ import annotations
 
+import hashlib
+from functools import lru_cache
 from ipaddress import IPv4Interface
+from typing import Optional
 
 from .channels import regulatory_channels
+from .files import IOT_HOSTS_PATH
 
 # Interface roles are fixed by the hardware.
 ETHERNET = "eth0"
@@ -14,10 +18,17 @@ SSH_PORT = 22
 UI_PORT = 80
 
 
+@lru_cache(maxsize=16)
+def wpa_psk(passphrase: str, ssid: str) -> str:
+    """The WPA2 key as 64 hex digits (IEEE 802.11 passphrase mapping), so files need no escaping."""
+    return hashlib.pbkdf2_hmac("sha1", passphrase.encode("utf-8"), ssid.encode("utf-8"), 4096, 32).hex()
+
+
 def _wifi(wifi: dict, country: str) -> dict:
     return {
         "ssid": wifi["ssid"],
         "passphrase": wifi["passphrase"],
+        "psk": wpa_psk(wifi["passphrase"], wifi["ssid"]),
         "band": wifi["band"],
         "channel": wifi["channel"],
         "hw_mode": "a" if wifi["band"] == "5" else "g",
@@ -51,6 +62,7 @@ def _routed(profile: dict) -> dict:
     """WAN, LAN, DHCP and DNS settings shared by router and station mode."""
     lan = profile["lan"]
     dhcp = lan["dhcp"]
+    lan_if = IPv4Interface("%s/%d" % (lan["address"], lan["prefix"]))
     upstreams = list(lan["dns"]["upstreams"])
     wan = _addressing(profile["wan"])
     if wan["method"] == "static":
@@ -66,7 +78,8 @@ def _routed(profile: dict) -> dict:
         "lan": {
             "address": lan["address"],
             "prefix": lan["prefix"],
-            "netmask": str(IPv4Interface("%s/%d" % (lan["address"], lan["prefix"])).netmask),
+            "netmask": str(lan_if.netmask),
+            "network": str(lan_if.network),
         },
         "dhcp": {
             "enabled": dhcp["enabled"],
@@ -80,11 +93,30 @@ def _routed(profile: dict) -> dict:
     }
 
 
+def _iot(profile: dict) -> Optional[dict]:
+    """The IoT segment: a second password on the same SSID with its own subnet. None when off."""
+    iot = profile["iot"]
+    if not iot["enabled"]:
+        return None
+    interface = IPv4Interface("%s/%d" % (iot["address"], iot["prefix"]))
+    return {
+        "address": iot["address"],
+        "prefix": iot["prefix"],
+        "netmask": str(interface.netmask),
+        "network": str(interface.network),
+        "range_start": iot["range_start"],
+        "range_end": iot["range_end"],
+        "lease_time": iot.get("lease_time", "12h"),
+        "psk": wpa_psk(iot["passphrase"], profile["wifi"]["ssid"]),
+    }
+
+
 def _router(profile: dict) -> dict:
     return dict(
         _routed(profile),
         wan_if=ETHERNET,
         lan_if=WIRELESS,
+        iot=_iot(profile),
         nat=profile["nat"]["enabled"],
         port_forwards=sorted(
             (_forward(r) for r in profile["port_forwards"]), key=lambda f: (f["protocol"], f["ports"])
@@ -121,6 +153,8 @@ def derive(doc: dict) -> dict:
         "country": country,
         "ssh_port": SSH_PORT,
         "ui_port": UI_PORT,
+        "iot": None,
+        "iot_hosts_path": IOT_HOSTS_PATH,
     }
     if mode == "station":
         model.update(_station(profile))

@@ -3,8 +3,9 @@ import copy
 
 import pytest
 
-from conftest import DEFAULT, bridge, router
+from conftest import DEFAULT, IOT, bridge, iot_router, router
 from manager.adapters import FakeAdapter, LinuxAdapter, update_etc_hosts
+from manager.adapters.base import AdapterError
 from manager.core.channels import Capabilities
 from manager.core.render import Rendered
 from manager.errors import (
@@ -16,6 +17,7 @@ from manager.errors import (
     ValidationError,
 )
 from manager.paths import Paths
+from manager.runtime.apply import health_check
 from manager.runtime.boot import boot_recover
 from manager.runtime.guard import ConfigManager
 from manager.storage.store import ConfigStore
@@ -636,5 +638,262 @@ def test_failed_auto_rollback_blocks_confirm_and_retries_until_restored(tmp_path
             await mgr.shutdown()
 
         asyncio.run(scenario())
+    finally:
+        store.close()
+
+
+IOT_ON = {"profiles": {"router": {"iot": IOT}}}
+
+
+def _with_iot(tmp_path, **kwargs):
+    """A manager with the IoT segment enabled and confirmed."""
+    store, fake, paths, mgr = _make_manager(tmp_path, **kwargs)
+
+    async def enable():
+        res = await mgr.apply(IOT_ON)
+        await mgr.confirm(res["confirm_token"])
+
+    asyncio.run(enable())
+    return store, fake, paths, mgr
+
+
+@pytest.mark.parametrize("patch", [{"profiles": {"router": {"iot": {"enabled": False}}}}, {"active_mode": "bridge"}])
+def test_leaving_iot_turns_wifi_isolation_off(tmp_path, patch):
+    store, fake, _, mgr = _with_iot(tmp_path)
+    try:
+        assert fake.wifi_isolation is True
+
+        async def leave():
+            await mgr.apply(patch)
+            await mgr.shutdown()
+
+        asyncio.run(leave())
+        assert ("wifi-isolation", "off") in fake.actions
+        assert fake.wifi_isolation is False
+    finally:
+        store.close()
+
+
+PHONE = "ee:d0:78:0e:c8:3f"
+FORWARD = {"profiles": {"router": {"port_forwards": [
+    {"protocol": "tcp", "external_port": 8080, "internal_ip": "192.168.10.20"},
+]}}}
+
+
+def test_sets_are_refilled_after_nftables_reload(tmp_path):
+    store, fake, _, mgr = _with_iot(tmp_path)
+    fake.all_sta_output = f"{PHONE}\nflags=[AUTH][ASSOC][AUTHORIZED]\nkeyid=main\n"
+    try:
+        fake.actions.clear()
+        assert asyncio.run(mgr.apply(FORWARD))["status"] == "committed"
+        assert ("nftables", "reload") in fake.actions and ("hostapd", "restart") not in fake.actions
+        assert fake.segments.main == {PHONE}
+    finally:
+        store.close()
+
+
+def test_a_failed_device_list_does_not_fail_the_apply(tmp_path):
+    store, fake, _, mgr = _with_iot(tmp_path)
+
+    def broken():
+        raise AdapterError("hostapd_cli failed")
+
+    fake.read_ap_stations = broken
+    try:
+        assert asyncio.run(mgr.apply(FORWARD))["status"] == "committed"  # the watcher tries again
+    finally:
+        store.close()
+
+
+def test_hosts_file_exists_before_dnsmasq_starts(tmp_path):
+    store, fake, _, mgr = _make_manager(tmp_path)
+    try:
+        fake.actions.clear()
+
+        async def enable():
+            await mgr.apply(IOT_ON)
+            await mgr.shutdown()
+
+        asyncio.run(enable())
+        assert fake.actions.index(("iot-hosts", "write")) < fake.actions.index(("dnsmasq", "restart"))
+    finally:
+        store.close()
+
+
+def test_iot_apply_fails_and_rolls_back_when_the_firmware_ignores_it(tmp_path):
+    store, fake, _, mgr = _make_manager(tmp_path)
+    fake.fail_health_isolation = True
+    fake.fail_on_action[("wifi-isolation", "off")] = "Operation not supported"  # must not stop the rollback
+    try:
+        with pytest.raises(ApplyError) as caught:
+            asyncio.run(mgr.apply(IOT_ON))
+        assert caught.value.rolled_back is True
+        assert "Wi-Fi client isolation is not active" in str(caught.value)
+        assert fake.segments is None
+        assert b"wpa_passphrase=" in fake.files["/etc/hostapd/hostapd.conf"][0]
+    finally:
+        store.close()
+
+
+def test_rollback_refills_the_sets(tmp_path):
+    store, fake, _, mgr = _with_iot(tmp_path)
+    fake.all_sta_output = f"{PHONE}\nflags=[AUTH][ASSOC][AUTHORIZED]\nkeyid=main\n"
+    fake.fail_health_dhcp = True
+    try:
+        with pytest.raises(ApplyError) as caught:
+            asyncio.run(mgr.apply(FORWARD))
+        assert caught.value.rolled_back is True
+        assert fake.segments.main == {PHONE}
+    finally:
+        store.close()
+
+
+def test_iot_health_needs_both_addresses(tmp_path):
+    store, fake, _, mgr = _with_iot(tmp_path)
+    try:
+        health_check(iot_router(), fake, timeout=0)
+        fake.interface_ips["wlan0"].remove(("192.168.20.1", 24))
+        with pytest.raises(AdapterError, match="192.168.20.1"):
+            health_check(iot_router(), fake, timeout=0)
+    finally:
+        store.close()
+
+
+def test_boot_turns_iot_off_instead_of_resetting_when_the_chip_refuses_isolation(tmp_path):
+    store, fake, paths, mgr = _make_manager(tmp_path)
+    try:
+        async def enable():
+            res = await mgr.apply({"profiles": {"router": {"iot": IOT, "wifi": {"ssid": "Home"}}}}, complete_setup=True)
+            await mgr.confirm(res["confirm_token"])
+
+        asyncio.run(enable())
+        fake.fail_health_isolation = True  # for example after a firmware update
+        for _ in range(2):  # the saved settings get the usual retries first
+            with pytest.raises(ApplyError):
+                boot_recover(store, fake, paths=paths, default_doc=DEFAULT, health_timeout=0.02)
+            assert store.get_current().document["profiles"]["router"]["iot"]["enabled"] is True
+        res = boot_recover(store, fake, paths=paths, default_doc=DEFAULT, health_timeout=0.02)
+        assert res["action"] == "boot_iot_disabled"
+        assert store.get_state().boot_failures == 0
+        profile = store.get_current().document["profiles"]["router"]
+        assert profile["wifi"]["ssid"] == "Home"
+        assert profile["iot"] == dict(IOT, enabled=False, lease_time="12h")  # the password is kept
+        assert store.get_state().setup_completed is True
+        assert "/etc/hostapd/hostapd.wpa_psk" not in fake.files  # IoT devices cannot join at all
+        status = mgr.get_status()
+        assert any("IoT isolation was turned off" in w for w in status["warnings"])
+
+        fake.fail_health_isolation = False
+        assert boot_recover(store, fake, paths=paths, default_doc=DEFAULT)["action"] == "boot_ok"
+    finally:
+        store.close()
+
+
+def test_boot_turns_iot_off_when_hostapd_cannot_start_with_isolation(tmp_path):
+    """The real failure: brcm.py exits 1 in ExecStartPost, so systemd reports hostapd as failed."""
+    store, fake, paths, mgr = _with_iot(tmp_path)
+    real = fake.service_action
+
+    def service_action(unit, verb):
+        if unit == "hostapd" and "/etc/systemd/system/hostapd.service.d/wifi-isolation.conf" in fake.files:
+            raise AdapterError("command systemctl restart hostapd exited 1: Job for hostapd.service failed")
+        real(unit, verb)
+
+    fake.service_action = service_action
+    fake.fail_on_action[("wifi-isolation", "on")] = "Operation not supported"
+    try:
+        res = boot_recover(store, fake, paths=paths, default_doc=DEFAULT, max_boot_failures=1)
+        assert res["action"] == "boot_iot_disabled"
+    finally:
+        store.close()
+
+
+def test_a_short_boot_problem_does_not_turn_iot_off(tmp_path):
+    store, fake, paths, mgr = _with_iot(tmp_path)
+    version = store.get_current().id
+    real, calls = fake.service_action, []
+
+    def service_action(unit, verb):
+        calls.append(unit)
+        if len(calls) == 1:
+            raise AdapterError("hostapd was slow")
+        real(unit, verb)
+
+    fake.service_action = service_action
+    try:
+        with pytest.raises(ApplyError):  # systemd starts the manager again
+            boot_recover(store, fake, paths=paths, default_doc=DEFAULT)
+        res = boot_recover(store, fake, paths=paths, default_doc=DEFAULT)
+        assert res["action"] == "boot_ok" and res["version"] == version
+        assert store.get_current().document["profiles"]["router"]["iot"]["enabled"] is True
+    finally:
+        store.close()
+
+
+def test_iot_stays_in_the_saved_settings_when_the_chip_is_fine(tmp_path):
+    """Other failures keep the web-ui behaviour: emergency defaults now, the saved settings on a later boot."""
+    store, fake, paths, mgr = _with_iot(tmp_path)
+    version, real = store.get_current().id, fake.is_service_active
+
+    def iot_config_fails(unit):
+        return not (unit == "hostapd" and "/etc/hostapd/hostapd.wpa_psk" in fake.files) and real(unit)
+
+    fake.is_service_active = iot_config_fails
+    kwargs = dict(paths=paths, default_doc=DEFAULT, health_timeout=0.02, max_boot_failures=1)
+    try:
+        assert boot_recover(store, fake, **kwargs)["action"] == "boot_fallback_default"
+        fake.is_service_active = real
+        res = boot_recover(store, fake, **kwargs)
+        assert res["action"] == "boot_ok" and res["version"] == version
+        assert fake.wifi_isolation is True
+    finally:
+        store.close()
+
+
+def test_the_boot_check_of_the_chip_leaves_isolation_off(tmp_path):
+    """The emergency defaults have no IoT, so nothing later would turn it off again."""
+    store, fake, paths, mgr = _make_manager(tmp_path)
+    real = fake.is_service_active
+
+    def only_defaults_work(unit):
+        conf = fake.files.get("/etc/hostapd/hostapd.conf", (b"", 0))[0]
+        return not (unit == "hostapd" and b"ssid=RPi-Router-Setup" not in conf) and real(unit)
+
+    fake.is_service_active = only_defaults_work
+    try:
+        store.record_committed(router(wifi={"ssid": "Old"}), {}, set_lkg=True)
+        store.record_committed(router(iot=IOT, wifi={"ssid": "New"}), {}, set_lkg=False)
+        res = boot_recover(store, fake, paths=paths, default_doc=DEFAULT, health_timeout=0.02, max_boot_failures=1)
+        assert res["action"] == "boot_fallback_default"
+        assert fake.wifi_isolation is False
+    finally:
+        store.close()
+
+
+def test_watcher_follows_the_restored_settings_while_a_rollback_is_retried(tmp_path):
+    store, fake, _, mgr = _make_manager(tmp_path)
+
+    async def failed_rollback():
+        await mgr.apply(IOT_ON)
+        fake.fail_health_services.add("hostapd")
+        with pytest.raises(ApplyError):
+            await mgr.rollback()
+        await mgr.shutdown()
+
+    try:
+        asyncio.run(failed_rollback())
+        assert store.get_state().pending.rollback_attempted is True
+        assert fake.wifi_isolation is False
+        mgr.segment_step()
+        assert fake.wifi_isolation is False
+    finally:
+        store.close()
+
+
+def test_boot_failure_without_iot_still_falls_back_to_defaults(tmp_path):
+    store, fake, paths, mgr = _make_manager(tmp_path)
+    try:
+        store.record_committed(router(lan={"address": "192.168.10.0"}), {}, set_lkg=True)
+        assert boot_recover(store, fake, paths=paths, default_doc=DEFAULT)["action"] == "boot_fallback_default"
     finally:
         store.close()

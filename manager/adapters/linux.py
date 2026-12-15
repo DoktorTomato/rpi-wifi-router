@@ -11,8 +11,13 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from ..core.channels import Capabilities
+from ..core.derive import WIRELESS
+from ..core.files import IOT_HOSTS_PATH
 from ..core.render import Rendered
+from ..core.segments import Segments, parse_nft_set
+from . import brcm
 from .base import AdapterError
+from .hostapd_ctrl import HostapdEvents
 
 DNSMASQ_LEASES_PATH = Path("/var/lib/misc/dnsmasq.leases")
 ETC_HOSTS_PATH = Path("/etc/hosts")
@@ -34,7 +39,9 @@ def update_etc_hosts(content: str, hostname: str) -> str:
     return "\n".join(new_lines) + "\n"
 
 
-def _run(args: Sequence[str], *, check: bool = True, timeout: float = 30.0) -> subprocess.CompletedProcess:
+def _run(
+    args: Sequence[str], *, check: bool = True, timeout: float = 30.0, input: Optional[str] = None
+) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     path = env.get("PATH", "")
     for extra in ("/usr/sbin", "/sbin"):
@@ -49,6 +56,7 @@ def _run(args: Sequence[str], *, check: bool = True, timeout: float = 30.0) -> s
             timeout=timeout,
             check=False,
             env=env,
+            input=input,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise AdapterError("command %s failed: %s" % (" ".join(args), exc)) from exc
@@ -71,6 +79,7 @@ class LinuxAdapter:
         self.root = Path(root)
         self._capabilities = capabilities
         self.leases_path = Path(leases_path)
+        self._ap_events = HostapdEvents()
 
     def _target(self, path: str) -> Path:
         return self.root / path.lstrip("/")
@@ -163,6 +172,20 @@ class LinuxAdapter:
     def flush_ipv4(self, interface: str) -> None:
         _run(["ip", "-4", "addr", "flush", "dev", interface], check=False)
 
+    def set_wifi_isolation(self, enabled: bool) -> None:
+        try:
+            brcm.apply(WIRELESS, brcm.ISOLATION_ON if enabled else brcm.ISOLATION_OFF)
+        except brcm.BrcmError as exc:
+            raise AdapterError(str(exc)) from exc
+        if not enabled:
+            # Removing a line from a sysctl.d file does not undo it.
+            _run([
+                "sysctl", "-w",
+                "net.ipv4.conf.%s.proxy_arp_pvlan=0" % WIRELESS,
+                "net.ipv4.conf.%s.send_redirects=1" % WIRELESS,
+                "net.ipv4.conf.all.send_redirects=1",
+            ])
+
     def service_action(self, unit: str, verb: str) -> None:
         if unit == "nftables":
             if verb == "enable":
@@ -250,12 +273,73 @@ class LinuxAdapter:
         except OSError:  # missing interface, or reading carrier of an interface that is down
             return False
 
+    def is_wifi_isolation_enforced(self) -> bool:
+        return self._chip_has_isolation_value("ap_isolate")
+
+    def is_arp_offload_off(self) -> bool:
+        return self._chip_has_isolation_value("arpoe")
+
+    @staticmethod
+    def _chip_has_isolation_value(name: str) -> bool:
+        try:
+            return brcm.get_u32(WIRELESS, name) == brcm.ISOLATION_ON[name]
+        except brcm.BrcmError:
+            return False
+
     def is_ap_operational(self, interface: str) -> bool:
         proc = _run(["hostapd_cli", "-i", interface, "status"], check=False)
         if proc.returncode == 0 and "state=ENABLED" in proc.stdout:
             return True
         iw = _run(["iw", "dev", interface, "info"], check=False)
         return iw.returncode == 0 and "type AP" in iw.stdout and "channel " in iw.stdout
+
+    # --- Wi-Fi segments (IoT) ---
+    def read_ap_stations(self) -> str:
+        proc = _run(["hostapd_cli", "-i", WIRELESS, "all_sta"], check=False)
+        # A lost connection gives an exit code; a timeout only prints "'STA-FIRST' command timed out." to stdout.
+        problem = re.search(r"^'.*' command (?:timed out|failed)\.", proc.stdout, re.M)
+        refused = proc.returncode != 0 and not proc.stdout.strip()
+        if problem or (refused and self.is_service_active("hostapd")):
+            # An empty or partial list would cut off connected devices.
+            detail = problem.group(0) if problem else (proc.stderr or "").strip()
+            raise AdapterError("cannot read the device list from hostapd: %s" % detail)
+        return proc.stdout
+
+    def read_segments(self) -> Optional[Segments]:
+        found = []
+        for name in ("main_macs", "iot_macs"):
+            proc = _run(["nft", "-j", "list", "set", "inet", "filter", name], check=False)
+            if proc.returncode != 0:
+                return None
+            found.append(parse_nft_set(proc.stdout))
+        return Segments(*found)
+
+    def deauthenticate(self, mac: str) -> None:
+        _run(["hostapd_cli", "-i", WIRELESS, "deauthenticate", mac], check=False)
+
+    def read_iot_hosts(self) -> Optional[str]:
+        try:
+            return self._target(IOT_HOSTS_PATH).read_text(encoding="ascii")
+        except FileNotFoundError:
+            return None
+
+    def write_iot_hosts(self, content: str, restart: bool = True) -> None:
+        if self.read_iot_hosts() == content:
+            return
+        self.write_files([Rendered(IOT_HOSTS_PATH, 0o644, content.encode("ascii"))])  # dnsmasq reads it as its own user
+        if restart:
+            try:
+                # Not "reload": dnsmasq 2.90 can crash (SIGSEGV) when it reads the file again while serving DHCP.
+                self.service_action("dnsmasq", "restart")
+            except AdapterError:
+                self._target(IOT_HOSTS_PATH).unlink(missing_ok=True)  # so that the next call sees a change and tries again
+                raise
+
+    def apply_nft_script(self, script: str) -> None:
+        _run(["nft", "-f", "-"], input=script)
+
+    def wait_ap_event(self, timeout: float) -> None:
+        self._ap_events.wait(timeout)
 
     # --- Status & hardware probes ---
     def read_ip_addr_json(self) -> str:

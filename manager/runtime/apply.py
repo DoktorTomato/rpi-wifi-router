@@ -13,6 +13,7 @@ from ..core.derive import WIRELESS, derive
 from ..core.plan import Plan, hashes, make_plan
 from ..core.render import Rendered, render
 from ..errors import ApplyError
+from .segments import isolation_lock, sync_segments
 
 LOG = logging.getLogger("manager.apply")
 
@@ -58,8 +59,31 @@ def run_actions(doc: dict, plan: Plan, adapter: SystemAdapter) -> None:
             adapter.sysctl_apply()
         elif action.service == "lan-address" and action.verb == "flush":
             adapter.flush_ipv4(WIRELESS)
+        elif action.service == "wifi-isolation" and action.verb == "off":
+            try:
+                with isolation_lock:
+                    adapter.set_wifi_isolation(False)
+            except AdapterError as exc:
+                # Not fatal: main devices stay isolated from each other until a reboot. Stopping here would
+                # also break the rollback of an apply that failed because the chip refuses the setting.
+                LOG.warning("could not turn Wi-Fi client isolation off: %s", exc)
         else:
             adapter.service_action(action.service, action.verb)
+
+
+def _run_plan(doc: dict, plan: Plan, adapter: SystemAdapter) -> None:
+    """Write and remove files, run the actions, and let connected devices back through the new firewall."""
+    if plan.write:
+        adapter.write_files(plan.write)
+    if plan.remove:
+        adapter.remove_files(plan.remove)
+    if derive(doc)["iot"] and adapter.read_iot_hosts() is None:
+        adapter.write_iot_hosts("", restart=False)  # it is in /run, and dnsmasq complains about a missing file
+    run_actions(doc, plan, adapter)
+    try:
+        sync_segments(adapter)  # a firewall reload empties the device sets
+    except AdapterError as exc:
+        LOG.warning("could not sync Wi-Fi segments, the watcher will retry: %s", exc)
 
 
 def wait_for_ap_ready(
@@ -120,6 +144,14 @@ def _health_check_once(doc: dict, adapter: SystemAdapter) -> list[str]:
             failures.append("interface %s does not have expected IP %s" % (lan_if, lan_ip))
         if model["dhcp"]["enabled"] and not adapter.is_dhcp_listening(lan_ip):
             failures.append("DHCP server is not listening on %s" % lan_ip)
+        if model["iot"]:
+            iot_ip = model["iot"]["address"]
+            if iot_ip not in adapter.interface_ipv4_addresses(lan_if):
+                failures.append("interface %s does not have expected IP %s" % (lan_if, iot_ip))
+            if not adapter.is_dhcp_listening(iot_ip):
+                failures.append("DHCP server is not listening on %s" % iot_ip)
+            if not adapter.is_wifi_isolation_enforced():
+                failures.append("Wi-Fi client isolation is not active")
     elif model["mode"] == "station":
         # Only what is inside the Pi. The upstream Wi-Fi and internet are never checked: an out-of-range
         # network must not make a correct config fail (or fall back at boot). Without a cable on eth0,
@@ -147,11 +179,7 @@ def _restore_previous(previous_doc: dict, failed_hashes: Mapping[str, str], adap
     """Best-effort rollback to a previously working document."""
     try:
         rollback_plan = make_plan(previous_doc, failed_hashes, previous_doc)
-        if rollback_plan.write:
-            adapter.write_files(rollback_plan.write)
-        if rollback_plan.remove:
-            adapter.remove_files(rollback_plan.remove)
-        run_actions(previous_doc, rollback_plan, adapter)
+        _run_plan(previous_doc, rollback_plan, adapter)
         return True
     except Exception:
         LOG.exception("rollback after failed apply also failed")
@@ -184,11 +212,7 @@ def execute_plan(
     stage = "apply"
     try:
         LOG.info("stage=apply mode=%s", doc["active_mode"])
-        if plan.write:
-            adapter.write_files(plan.write)
-        if plan.remove:
-            adapter.remove_files(plan.remove)
-        run_actions(doc, plan, adapter)
+        _run_plan(doc, plan, adapter)
 
         if plan.waits_for_dfs:
             stage = "dfs_wait"

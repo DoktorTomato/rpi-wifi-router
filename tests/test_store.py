@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from conftest import DEFAULT, bridge, router, station
+from conftest import DEFAULT, bridge, iot_router, router, station
 from manager.paths import DEFAULT_DB, DEFAULT_RESET_FLAG, DEFAULT_SOCKET, Paths
 from manager.storage.secrets import (
     apply_config_input,
@@ -73,6 +73,14 @@ def test_uplink_passphrase_is_masked_and_preserved():
 
     merged = apply_config_input(doc, {"profiles": {"station": {"uplink": {"security": "open"}}}})
     assert "passphrase" not in merged["profiles"]["station"]["uplink"]
+
+
+def test_iot_passphrase_is_masked_and_kept():
+    doc = iot_router()
+    masked = mask_secrets(doc)["profiles"]["router"]["iot"]
+    assert "passphrase" not in masked and masked["psk_set"] is True
+    same = apply_config_input(doc, mask_secrets(doc), replace=True)
+    assert same["profiles"]["router"]["iot"]["passphrase"] == "iot-passphrase"
 
 
 def test_is_using_default_passphrase():

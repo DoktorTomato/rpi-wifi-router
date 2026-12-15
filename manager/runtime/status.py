@@ -8,7 +8,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ..adapters.base import SystemAdapter
 from ..core.channels import regulatory_channels
-from ..core.derive import BRIDGE, ETHERNET, WIRELESS
+from ..core.derive import BRIDGE, ETHERNET, WIRELESS, derive
+from .boot import IOT_DISABLED_REASON
 from ..storage.secrets import is_using_default_passphrase
 from ..storage.store import PendingConfirm, Snapshot
 
@@ -135,12 +136,14 @@ def parse_iw_link(raw_text: str) -> Dict[str, Any]:
     return info
 
 
-def station_warnings(interfaces: List[Dict[str, Any]], lan: Dict[str, Any]) -> List[str]:
-    """The upstream subnet is only known after DHCP, so an overlap with the LAN is reported here."""
+def overlap_warnings(
+    interfaces: List[Dict[str, Any]], lan: Dict[str, Any], wan_interface: str, label: str = "LAN"
+) -> List[str]:
+    """The upstream subnet is only known after DHCP, so an overlap with a local subnet is reported here."""
     lan_net = IPv4Network("%s/%s" % (lan.get("address"), lan.get("prefix")), strict=False)
     warnings = []
     for iface in interfaces:
-        if iface["name"] != WIRELESS:
+        if iface["name"] != wan_interface:
             continue
         for cidr in iface["ipv4"]:
             try:
@@ -149,7 +152,7 @@ def station_warnings(interfaces: List[Dict[str, Any]], lan: Dict[str, Any]) -> L
                 continue
             if net.overlaps(lan_net):
                 warnings.append(
-                    "Upstream network %s overlaps the LAN %s; change the LAN subnet" % (net, lan_net)
+                    "Upstream network %s overlaps the %s %s; change the %s subnet" % (net, label, lan_net, label)
                 )
     return warnings
 
@@ -297,7 +300,19 @@ def collect_status(
     uplink = parse_iw_link(adapter.read_iw_link(WIRELESS)) if station_mode else None
     warnings: List[str] = []
     if station_mode and isinstance(profile, dict) and isinstance(profile.get("lan"), dict):
-        warnings = station_warnings(interfaces, profile["lan"])
+        warnings = overlap_warnings(interfaces, profile["lan"], WIRELESS)
+
+    iot = derive(doc)["iot"]
+    segments = adapter.read_segments() if iot else None
+    enforced = segments is not None and adapter.is_wifi_isolation_enforced()
+    for client in clients:
+        client["segment"] = None if segments is None else segments.of(client["mac"])
+    if current.reason == IOT_DISABLED_REASON:
+        warnings.append("IoT isolation was turned off: %s" % IOT_DISABLED_REASON)
+    if iot:
+        if not enforced:
+            warnings.append("IoT isolation is enabled but not active")
+        warnings += overlap_warnings(interfaces, iot, ETHERNET, "IoT network")
 
     return {
         "mode": mode,
@@ -320,6 +335,7 @@ def collect_status(
             "stations": stations,
         },
         "uplink": uplink,
+        "iot": {"enabled": iot is not None, "enforced": enforced},
         "warnings": warnings,
         "dhcp_leases": leases,
         "clients": clients,

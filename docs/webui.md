@@ -65,6 +65,56 @@ npm --prefix webui/frontend run build
 
 ---
 
+## Station Mode (Wi-Fi client)
+
+In Station mode the Pi joins an existing Wi-Fi network as a client on `wlan0` and shares that internet with the
+Ethernet port: `eth0` gets its own subnet (default `192.168.77.1/24`) with dnsmasq DHCP/DNS and NAT. There is no access
+point in this mode (the radio is busy being a client), and no port forwards.
+
+1. **Network & Mode → Station Profile.** Press **Scan** to list nearby networks (in Router/Bridge mode this briefly
+   interrupts the Pi's own Wi-Fi), pick one, type its password, and **Save Station Settings**. Saving an inactive
+   profile changes nothing that is running. The password is never sent back to the browser; leaving the field empty keeps it.
+2. **Switch to Station Mode.** The Pi stops its access point, so a browser connected over that Wi-Fi loses the page.
+3. **Swap the cable:** unplug the internet cable from the Pi's Ethernet port and plug your computer in instead. The
+   computer must use DHCP; it gets an address in `192.168.77.0/24`.
+4. Open `http://192.168.77.1` and press **Confirm & Keep** before the timer runs out (`confirm_timeout`, 180 s by
+   default). Otherwise the Pi switches back to the previous mode by itself.
+
+Changing only the upstream network (SSID, password, security) is not a risky change: it applies without a confirm
+prompt, because the management path (the Ethernet LAN) does not change. A wrong password or an out-of-range network
+does not fail the apply or the boot; the Dashboard's **Upstream Wi-Fi** card shows "Not connected" and NetworkManager
+keeps retrying. If the upstream network's subnet overlaps the LAN subnet, the Dashboard shows a warning: change the LAN subnet.
+
+---
+
+## IoT Isolation (Router mode)
+
+The same Wi-Fi network gets a second password. Devices that join with it get internet and DNS only: no access to the
+main network, to other IoT devices, to this page, or to private networks behind the WAN port.
+
+1. **Network & Mode → Router Profile → IoT Network Isolation.** Turn it on, type an IoT password (it must differ from the
+   main one) and save. The access point restarts, so reconnect with the **main** password and press **Confirm & Keep**.
+2. Connect each IoT device with the IoT password. It gets an address in `192.168.20.0/24` and an **IoT** label on the
+   Dashboard. To move a device between segments, let it forget the network and join with the other password.
+
+The badge shows the live state: **Enforced** means the Wi-Fi chip reports client isolation and the firewall rules are
+loaded; **Not active** means one of them is missing, and the Dashboard shows a warning.
+
+Good to know:
+
+- A device that joins is blocked until the manager has seen which password it used, so joining can take a few seconds
+  longer. If the manager is not running, new devices get no access at all, and devices that were already identified
+  keep the access they had.
+- When a new IoT device joins, or a device changes segment, DHCP and DNS restart. This takes a fraction of a second.
+- If the Wi-Fi chip refuses isolation at boot (for example after a firmware update), the router tries three times and
+  then starts with the IoT segment off instead of running without isolation. The IoT password then stops working and
+  the Dashboard says so.
+- Main devices can open connections to IoT devices, but not the other way round. All IPv6 from IoT devices is dropped.
+- AirPlay, Chromecast and printer discovery may stop working between Wi-Fi devices, because the chip no longer passes
+  their broadcasts on.
+
+---
+
 ## Authentication & Recovery
 
 - **Default login:** `admin` on first boot (or immediately after Factory Reset). The Quick Setup Wizard prompts for a new admin password (minimum 8 characters).
@@ -86,7 +136,7 @@ npm --prefix webui/frontend run build
 | `POST /api/auth/login` | Public + CSRF | Signs in and sets `HttpOnly` session cookie |
 | `POST /api/auth/logout` | Session + CSRF | Clears current session |
 | `POST /api/auth/password` | Session + CSRF | Changes admin password and rotates session |
-| `GET /api/status` | Session | Live network, Wi-Fi, DHCP, client, service, and `pending_confirm` status |
+| `GET /api/status` | Session | Live network, Wi-Fi, DHCP, client, service, `pending_confirm`, `iot`, `warnings`, and (Station) `uplink` status |
 | `GET /api/capabilities` | Session | Supported modes, features, countries, and allowed Wi-Fi channels |
 | `GET /api/config` | Session | Current masked configuration (`psk_set: true`) and setup flags |
 | `POST /api/config/validate` | Session + CSRF | Dry-validates a merge patch or replacement document |
@@ -98,3 +148,4 @@ npm --prefix webui/frontend run build
 | `GET /api/history/{id}` | Session | Returns metadata and masked config for a snapshot |
 | `POST /api/history/{id}/rollback` | Session + CSRF | Restores a historical snapshot (with commit-confirm if risky) |
 | `GET /api/audit` | Session | Lists recent audit log entries |
+| `POST /api/wifi/scan` | Session + CSRF | Lists nearby Wi-Fi networks for the Station uplink (`{networks: [{ssid, channel, signal, security}]}`) |

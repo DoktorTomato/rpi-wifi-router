@@ -1,7 +1,7 @@
 import asyncio
 import json
 
-from conftest import DEFAULT, station
+from conftest import DEFAULT, iot_router, station
 from manager.adapters import FakeAdapter
 from manager.core.channels import Capabilities
 from manager.paths import Paths
@@ -142,7 +142,9 @@ def test_capabilities_reports_modes_iot_and_dfs_channels():
     assert caps_no_dfs["modes"]["router"]["supported"] is True
     assert caps_no_dfs["modes"]["bridge"]["supported"] is True
     assert caps_no_dfs["modes"]["station"]["supported"] is True
-    assert caps_no_dfs["features"]["iot"]["supported"] is False
+    assert caps_no_dfs["features"]["iot"] == {"supported": True, "reason": None}
+    no_ap = build_capabilities(Capabilities(ap=False), "UA")
+    assert no_ap["features"]["iot"] == no_ap["modes"]["router"]
     ch5 = {c["channel"]: c for c in caps_no_dfs["wifi"]["channels"]["5"]}
     assert ch5[36] == {"channel": 36, "dfs": False, "allowed": True}
     assert ch5[52] == {"channel": 52, "dfs": True, "allowed": False}
@@ -257,5 +259,78 @@ def test_manager_status_includes_pending_token_and_clients(tmp_path):
             await mgr.shutdown()
 
         asyncio.run(trigger_pending())
+    finally:
+        store.close()
+
+
+LAPTOP, PHONE, GONE = "aa:bb:cc:00:00:01", "aa:bb:cc:00:00:02", "aa:bb:cc:00:00:99"
+
+
+def _iot_manager(tmp_path, fake):
+    paths = Paths.resolve(state_dir=tmp_path, reset_flag=tmp_path / "factory-reset")
+    store = ConfigStore(paths.db)
+    boot_recover(store, fake, paths=paths, default_doc=iot_router())
+    return store, ConfigManager(store, fake, paths=paths, default_doc=iot_router())
+
+
+def test_status_reports_segments_and_enforcement(tmp_path):
+    fake = FakeAdapter()
+    fake.iw_stations_output = SAMPLE_IW_STATIONS
+    fake.dnsmasq_leases_output = SAMPLE_LEASES
+    fake.all_sta_output = f"{LAPTOP}\nflags=[AUTH][ASSOC][AUTHORIZED]\nkeyid=iot\n{PHONE}\nflags=[AUTH][ASSOC][AUTHORIZED]\nkeyid=main\n"
+    store, mgr = _iot_manager(tmp_path, fake)
+    try:
+        st = mgr.get_status()
+        assert st["iot"] == {"enabled": True, "enforced": True}
+        assert {c["mac"]: c["segment"] for c in st["clients"]} == {LAPTOP: "iot", PHONE: "main", GONE: None}
+        assert st["warnings"] == []
+    finally:
+        store.close()
+
+
+def test_status_reports_isolation_that_is_not_enforced(tmp_path):
+    fake = FakeAdapter()
+    store, mgr = _iot_manager(tmp_path, fake)
+    try:
+        fake.fail_health_isolation = True
+        st = mgr.get_status()
+        assert st["iot"] == {"enabled": True, "enforced": False}
+        assert st["warnings"] == ["IoT isolation is enabled but not active"]
+    finally:
+        store.close()
+
+
+def test_isolation_without_firewall_sets_is_not_enforced(tmp_path):
+    fake = FakeAdapter()
+    store, mgr = _iot_manager(tmp_path, fake)
+    try:
+        fake.segments = None  # someone flushed the ruleset by hand
+        assert mgr.get_status()["iot"]["enforced"] is False
+    finally:
+        store.close()
+
+
+def test_status_warns_when_the_wan_overlaps_the_iot_subnet(tmp_path):
+    fake = FakeAdapter()
+    store, mgr = _iot_manager(tmp_path, fake)
+    try:
+        fake.interface_ips["eth0"] = [("192.168.20.7", 24)]
+        warnings = mgr.get_status()["warnings"]
+        assert len(warnings) == 1
+        assert "192.168.20.0/24" in warnings[0] and "IoT" in warnings[0]
+    finally:
+        store.close()
+
+
+def test_status_without_iot(tmp_path):
+    paths = Paths.resolve(state_dir=tmp_path, reset_flag=tmp_path / "factory-reset")
+    store = ConfigStore(paths.db)
+    fake = FakeAdapter()
+    fake.iw_stations_output = SAMPLE_IW_STATIONS
+    try:
+        boot_recover(store, fake, paths=paths, default_doc=DEFAULT)
+        st = ConfigManager(store, fake, paths=paths, default_doc=DEFAULT).get_status()
+        assert st["iot"] == {"enabled": False, "enforced": False}
+        assert {c["segment"] for c in st["clients"]} == {None}
     finally:
         store.close()

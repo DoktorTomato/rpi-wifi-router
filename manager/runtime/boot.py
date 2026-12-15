@@ -1,11 +1,12 @@
 """Boot-time recovery and factory-reset flag handling."""
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
-from ..adapters.base import SystemAdapter
+from ..adapters.base import AdapterError, SystemAdapter
 from ..core.document import load_json
 from ..core.files import BY_PATH
 from ..core.migrate import migrate
@@ -18,6 +19,8 @@ from .apply import execute_plan
 
 LOG = logging.getLogger("manager.boot")
 
+IOT_DISABLED_REASON = "the Wi-Fi chip refused client isolation at boot"
+
 DEFAULT_MAX_BOOT_FAILURES = 3
 
 
@@ -26,6 +29,31 @@ class _BootAttempt:
     hashes: Optional[Dict[str, str]]
     invalid_config: bool = False
     error: Optional[str] = None
+
+
+def _without_iot(doc: dict) -> Optional[dict]:
+    """The same settings with the IoT segment off, or None when it is not in use."""
+    if doc.get("active_mode") != "router" or not doc["profiles"]["router"].get("iot", {}).get("enabled"):
+        return None
+    changed = copy.deepcopy(doc)
+    changed["profiles"]["router"]["iot"]["enabled"] = False
+    return changed
+
+
+def _chip_can_isolate(adapter: SystemAdapter) -> bool:
+    """Ask the chip directly: a failed apply looks the same as any other hostapd start problem."""
+    try:
+        adapter.set_wifi_isolation(True)
+        return adapter.is_wifi_isolation_enforced()
+    except AdapterError as exc:
+        LOG.error("the Wi-Fi chip refused client isolation: %s", exc)
+        return False
+    finally:
+        # Whatever is applied next has no IoT segment, and its plan may not know that this is on.
+        try:
+            adapter.set_wifi_isolation(False)
+        except AdapterError as exc:
+            LOG.warning("could not turn Wi-Fi client isolation off: %s", exc)
 
 
 def _try_apply_on_boot(
@@ -254,6 +282,32 @@ def boot_recover(
                 stage="boot",
                 rolled_back=False,
             )
+
+    # The IoT segment needs a setting that a firmware or kernel update can break. Losing it must not cost
+    # the user the whole configuration. Safe, because without the segment its password stops working.
+    reduced = None if current_attempt.invalid_config else _without_iot(migrate(current.document))
+    if reduced is not None and not _chip_can_isolate(adapter):
+        LOG.warning("boot apply of version %d failed; trying it without the IoT segment", current.id)
+        reduced_attempt = _try_apply_on_boot(
+            reduced,
+            adapter,
+            dfs_startup_timeout=dfs_startup_timeout,
+            dfs_poll_interval=dfs_poll_interval,
+            health_timeout=health_timeout,
+        )
+        if reduced_attempt.hashes is not None:
+            # set_lkg also clears the boot failure counter
+            snap = store.record_committed(
+                reduced, reduced_attempt.hashes, actor="boot", reason=IOT_DISABLED_REASON, set_lkg=True
+            )
+            store.append_audit(
+                "boot_iot_disabled",
+                "committed",
+                actor="boot",
+                reason=IOT_DISABLED_REASON,
+                details={"version": snap.id, "failed_version": current.id},
+            )
+            return {"action": "boot_iot_disabled", "version": snap.id, "mode": snap.active_mode}
 
     LOG.warning("falling back to factory defaults on boot after exhausting retries")
     default_attempt = _try_apply_on_boot(
