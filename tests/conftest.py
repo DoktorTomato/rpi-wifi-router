@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from manager.document import load_json, merge_patch
+from manager.core.document import load_json, merge_patch
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT = load_json(ROOT / "config" / "default.json")

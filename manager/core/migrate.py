@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Callable, Dict
 
-from .errors import ConfigError, Problem
+from ..errors import ConfigError, Problem
 
 CURRENT_VERSION = 1
 

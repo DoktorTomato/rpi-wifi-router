@@ -1,0 +1,20 @@
+[Unit]
+Description=Raspberry Pi Wi-Fi Router Config Manager Daemon
+After=local-fs.target NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+User=root
+Group=router-web
+WorkingDirectory=/opt/rpi-wifi-router
+StateDirectory=rpi-router
+StateDirectoryMode=0700
+RuntimeDirectory=rpi-router
+RuntimeDirectoryMode=0750
+ExecStart=/opt/rpi-wifi-router/.venv/bin/python -m manager serve --boot
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

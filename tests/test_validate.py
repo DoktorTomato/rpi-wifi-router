@@ -1,9 +1,9 @@
 import pytest
 
 from conftest import DEFAULT, bridge, patched, router
-from manager.channels import Capabilities
+from manager.core.channels import Capabilities
+from manager.core.validate import prepare, validate
 from manager.errors import ConfigError
-from manager.validate import prepare, validate
 
 STATIC_WAN = {"method": "static", "address": "203.0.113.10", "prefix": 24, "gateway": "203.0.113.1"}
 
