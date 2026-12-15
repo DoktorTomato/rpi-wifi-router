@@ -6,3 +6,5 @@ __pycache__/
 webui/static/
 webui/frontend/node_modules/
 .dev-state/
+.buildroot-work/
+dist/

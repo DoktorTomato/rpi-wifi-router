@@ -1,0 +1,16 @@
+# Raspberry Pi 4 (64-bit) boot configuration for rpi-wifi-router
+start_file=start4.elf
+fixup_file=fixup4.dat
+
+kernel=Image
+
+# Boot in 64-bit mode
+arm_64bit=1
+
+# Enable primary UART on GPIO 14/15 for headless console debugging
+enable_uart=1
+dtoverlay=miniuart-bt
+
+# Disable splash & reduce GPU memory (headless router appliance)
+disable_splash=1
+gpu_mem=16

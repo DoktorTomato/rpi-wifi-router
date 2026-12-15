@@ -1,0 +1,117 @@
+name: Build RPi 4 Firmware Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_name:
+        description: "Base filename for generated image artifacts (optional)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-firmware:
+    name: Build Buildroot RPi 4 SD Card Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space on runner
+        run: |
+          echo "Disk space before cleanup:"
+          df -h /
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/share/boost \
+            /usr/local/share/chromium \
+            /opt/hostedtoolcache/CodeQL
+          echo "Disk space after cleanup:"
+          df -h /
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: webui/frontend/package-lock.json
+
+      - name: Install Buildroot host prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc binutils bison build-essential bzip2 ca-certificates cpio curl \
+            file findutils flex gawk git gzip libncurses-dev libssl-dev make \
+            openssl patch perl python3 rsync sed tar unzip wget xz-utils zstd
+
+      - name: Cache Buildroot download archive
+        uses: actions/cache@v4
+        with:
+          path: /tmp/br-work/dl
+          key: br-dl-${{ hashFiles('buildroot/version.env', 'buildroot/configs/rpi4_router_defconfig') }}
+          restore-keys: |
+            br-dl-${{ hashFiles('buildroot/version.env') }}-
+            br-dl-
+
+      - name: Determine artifact name
+        id: meta
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.image_name }}" ]; then
+            NAME="${{ inputs.image_name }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            NAME="rpi4-router-${GITHUB_REF_NAME}"
+          else
+            SHORT_SHA="${GITHUB_SHA::7}"
+            NAME="rpi4-router-${GITHUB_REF_NAME//\//-}-${SHORT_SHA}"
+          fi
+          echo "image_name=${NAME}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build Buildroot firmware image
+        env:
+          SSH_AUTHORIZED_KEYS: ${{ secrets.RPI_SSH_AUTHORIZED_KEYS }}
+          BR2_JLEVEL: "4"
+        run: |
+          bash scripts/build-image.sh \
+            --work-dir /tmp/br-work \
+            --output-dir "${GITHUB_WORKSPACE}/dist" \
+            --image-name "${{ steps.meta.outputs.image_name }}"
+          ls -lh "${GITHUB_WORKSPACE}/dist"
+
+      - name: Upload firmware artifact (.img.xz + SHA-256)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.image_name }}
+          path: |
+            dist/${{ steps.meta.outputs.image_name }}.img.xz
+            dist/${{ steps.meta.outputs.image_name }}.img.xz.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          IMG="dist/${{ steps.meta.outputs.image_name }}.img.xz"
+          SHA="dist/${{ steps.meta.outputs.image_name }}.img.xz.sha256"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${IMG}" "${SHA}" --clobber
+          else
+            gh release create "${TAG}" "${IMG}" "${SHA}" \
+              --title "RPi Wi-Fi Router Firmware ${TAG}" \
+              --generate-notes
+          fi
