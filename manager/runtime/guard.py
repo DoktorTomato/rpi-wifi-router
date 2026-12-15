@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import secrets
+import time
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional
 
 from ..adapters.base import SystemAdapter
 from ..core.document import load_json
+from ..core.files import BY_PATH
 from ..core.migrate import migrate
 from ..core.plan import make_plan
 from ..core.validate import validate
@@ -24,7 +27,7 @@ from ..errors import (
 )
 from ..paths import Paths
 from ..storage.secrets import apply_config_input, is_using_default_passphrase, mask_secrets
-from ..storage.store import ConfigStore, PendingConfirm, Snapshot, format_iso, utc_now
+from ..storage.store import ConfigStore, PendingConfirm, Snapshot, format_iso, parse_iso, utc_now
 from .apply import execute_plan
 from .capabilities import build_capabilities
 from .status import collect_status
@@ -46,6 +49,8 @@ class ConfigManager:
         dfs_poll_interval: float = 0.2,
         confirm_timeout_override: Optional[float] = None,
         health_timeout: float = 5.0,
+        rollback_retry_interval: float = 5.0,
+        rollback_retry_max_interval: float = 30.0,
     ):
         self.store = store
         self.adapter = adapter
@@ -55,11 +60,20 @@ class ConfigManager:
         self.dfs_poll_interval = dfs_poll_interval
         self.confirm_timeout_override = confirm_timeout_override
         self.health_timeout = health_timeout
+        self.rollback_retry_interval = max(0.01, float(rollback_retry_interval))
+        self.rollback_retry_max_interval = max(self.rollback_retry_interval, float(rollback_retry_max_interval))
 
         self.store.ensure_initialized(self.default_doc)
         self._lock = asyncio.Lock()
         self._confirm_task: Optional[asyncio.Task] = None
-        self.apply_state: str = "pending_confirm" if self.store.get_state().pending else "idle"
+        self._confirm_deadline: Optional[float] = None
+        initial_pending = self.store.get_state().pending
+        if initial_pending is None:
+            self.apply_state: str = "idle"
+        elif initial_pending.rollback_attempted:
+            self.apply_state = "failed"
+        else:
+            self.apply_state = "pending_confirm"
 
     def _acquire_exclusive(self) -> None:
         if self._lock.locked():
@@ -86,21 +100,66 @@ class ConfigManager:
 
     def _schedule_confirm_timer(self, token: str, delay_seconds: float) -> None:
         self._cancel_timer()
+        self._confirm_deadline = time.monotonic() + max(0.0, delay_seconds)
 
         async def _timer() -> None:
             try:
                 await asyncio.sleep(max(0.0, delay_seconds))
-                await self._auto_rollback(token)
+                retry_delay = self.rollback_retry_interval
+                while True:
+                    try:
+                        done = await self._auto_rollback(token)
+                        if done:
+                            return
+                    except Exception:
+                        LOG.exception(
+                            "auto-rollback failed for token=%s; retrying in %.2fs",
+                            token[:8],
+                            retry_delay,
+                        )
+                    state = self.store.get_state()
+                    if state.pending is None or state.pending.token != token:
+                        return
+                    await asyncio.sleep(retry_delay)
+                    retry_delay = min(retry_delay * 2.0, self.rollback_retry_max_interval)
             except asyncio.CancelledError:
                 return
 
         self._confirm_task = asyncio.create_task(_timer())
 
-    async def _auto_rollback(self, token: str) -> None:
+    def _schedule_rollback_retry(self, token: str) -> None:
+        self._cancel_timer()
+        self._confirm_deadline = time.monotonic()
+
+        async def _retry_loop() -> None:
+            try:
+                retry_delay = self.rollback_retry_interval
+                while True:
+                    await asyncio.sleep(retry_delay)
+                    state = self.store.get_state()
+                    if state.pending is None or state.pending.token != token:
+                        return
+                    try:
+                        done = await self._auto_rollback(token)
+                        if done:
+                            return
+                    except Exception:
+                        LOG.exception(
+                            "rollback retry failed for token=%s; retrying in %.2fs",
+                            token[:8],
+                            retry_delay,
+                        )
+                    retry_delay = min(retry_delay * 2.0, self.rollback_retry_max_interval)
+            except asyncio.CancelledError:
+                return
+
+        self._confirm_task = asyncio.create_task(_retry_loop())
+
+    async def _auto_rollback(self, token: str) -> bool:
         async with self._lock:
             state = self.store.get_state()
             if state.pending is None or state.pending.token != token:
-                return
+                return True
             LOG.warning("confirm timeout reached for version=%d; rolling back", state.pending.target_snapshot_id)
             await self._rollback_pending_locked(
                 state.pending,
@@ -108,6 +167,7 @@ class ConfigManager:
                 actor="system",
                 reason="confirm timeout expired",
             )
+            return True
 
     async def _rollback_pending_locked(
         self,
@@ -117,6 +177,11 @@ class ConfigManager:
         actor: Optional[str],
         reason: Optional[str],
     ) -> Snapshot:
+        was_retry = pending.rollback_attempted
+        if not pending.rollback_attempted:
+            pending = dataclasses.replace(pending, rollback_attempted=True)
+            self.store.update_pending(pending)
+
         self.apply_state = "rolling_back"
         current = self.store.get_current()
         previous = self.store.get_snapshot(pending.previous_snapshot_id)
@@ -125,7 +190,12 @@ class ConfigManager:
             raise ApplyError("previous snapshot %d missing" % pending.previous_snapshot_id, stage="rollback")
 
         prev_doc = migrate(previous.document)
-        rollback_plan = make_plan(prev_doc, current.file_hashes, current.document)
+        if was_retry:
+            on_disk = self.adapter.read_files(BY_PATH.keys())
+            stale_applied = {path: "" for path in on_disk}
+            rollback_plan = make_plan(prev_doc, stale_applied, None, force_enable=True)
+        else:
+            rollback_plan = make_plan(prev_doc, current.file_hashes, current.document)
         try:
             restored_hashes = await asyncio.to_thread(
                 execute_plan,
@@ -154,6 +224,7 @@ class ConfigManager:
             setup_completed=pending.previous_setup_completed,
             file_hashes=restored_hashes,
         )
+        self._confirm_deadline = None
         self.apply_state = "idle"
         self.store.append_audit(
             action,
@@ -405,9 +476,20 @@ class ConfigManager:
             state = self.store.get_state()
             if state.pending is None:
                 raise NoPendingConfirmError()
+            if state.pending.rollback_attempted or self.apply_state != "pending_confirm":
+                raise NoPendingConfirmError("Pending change is being rolled back and can no longer be confirmed")
+            if self._confirm_deadline is not None and time.monotonic() >= self._confirm_deadline:
+                raise NoPendingConfirmError("Confirmation window has expired; rollback is pending")
+            if (
+                self._confirm_deadline is None
+                and state.pending.expires_at is not None
+                and utc_now() >= parse_iso(state.pending.expires_at)
+            ):
+                raise NoPendingConfirmError("Confirmation window has expired; rollback is pending")
             if not secrets.compare_digest(state.pending.token, str(token)):
                 raise InvalidTokenError()
             self._cancel_timer()
+            self._confirm_deadline = None
             snap = self.store.commit_pending()
             self.apply_state = "idle"
             self.store.append_audit(
@@ -425,12 +507,16 @@ class ConfigManager:
             if state.pending is None:
                 raise NoPendingConfirmError()
             self._cancel_timer()
-            restored = await self._rollback_pending_locked(
-                state.pending,
-                action="rollback",
-                actor=actor,
-                reason=reason,
-            )
+            try:
+                restored = await self._rollback_pending_locked(
+                    state.pending,
+                    action="rollback",
+                    actor=actor,
+                    reason=reason,
+                )
+            except ApplyError:
+                self._schedule_rollback_retry(state.pending.token)
+                raise
             return {"status": "rolled_back", "version": restored.id}
 
     async def history_rollback(
@@ -456,6 +542,7 @@ class ConfigManager:
         self._acquire_exclusive()
         async with self._lock:
             self._cancel_timer()
+            self._confirm_deadline = None
             current = self.store.get_current()
             self.apply_state = "applying"
             plan = make_plan(self.default_doc, current.file_hashes, current.document if current.file_hashes else None)

@@ -72,7 +72,13 @@ def _risks(previous: Optional[dict], doc: dict) -> Tuple[str, ...]:
     return tuple(sorted(key for key in new_path if new_path[key] != old_path.get(key)))
 
 
-def make_plan(doc: dict, applied: Mapping[str, str], previous: Optional[dict] = None) -> Plan:
+def make_plan(
+    doc: dict,
+    applied: Mapping[str, str],
+    previous: Optional[dict] = None,
+    *,
+    force_enable: bool = False,
+) -> Plan:
     """doc and previous are validated documents; applied is hashes() of the installed files."""
     files = render(doc)
     new = hashes(files)
@@ -87,12 +93,16 @@ def make_plan(doc: dict, applied: Mapping[str, str], previous: Optional[dict] = 
         services.add("lan-address")  # the address it added would stay on wlan0
 
     running = {BY_PATH[f.path].service for f in files} | {"systemd", "lan-address"}
-    installed = {BY_PATH[p].service for p in applied if p in BY_PATH}
+    installed = (
+        {BY_PATH[p].service for p in applied if p in BY_PATH and applied[p]}
+        if previous is not None
+        else set()
+    )
 
     def action(service: str, verb: str) -> Action:
         if service not in running:
             return Action(service, "disable")
-        if service in UNITS and service not in installed:
+        if service in UNITS and (force_enable or service not in installed):
             return Action(service, "enable")
         return Action(service, verb)
 

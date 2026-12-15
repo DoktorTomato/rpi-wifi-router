@@ -155,6 +155,11 @@ class FakeAdapter:
                 self.dhcp_listening.clear()
             return
 
+        if unit == "nftables" and verb == "reload":
+            # Reloading rules does not start or enable an inactive nftables.service unit.
+            self.nftables_loaded = "/etc/nftables.conf" in self.files
+            return
+
         self.service_states[unit] = "active"
         if unit == "hostapd":
             self._ap_checks = 0

@@ -151,9 +151,11 @@ class LinuxAdapter:
             if verb == "enable":
                 _run(["systemctl", "enable", "nftables"])
                 _run(["nft", "-f", "/etc/nftables.conf"])
-                _run(["systemctl", "restart", "nftables"], check=False)
+                _run(["systemctl", "restart", "nftables"])
             elif verb == "reload":
                 _run(["nft", "-f", "/etc/nftables.conf"])
+                if not self.is_service_active("nftables"):
+                    _run(["systemctl", "start", "nftables"])
             elif verb == "restart":
                 _run(["systemctl", "restart", "nftables"])
             elif verb == "disable":

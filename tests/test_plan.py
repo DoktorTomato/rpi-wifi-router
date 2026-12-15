@@ -106,3 +106,23 @@ def test_unknown_installed_file_is_removed_without_actions():
 def test_dfs_channel_delays_the_confirm_timer():
     assert change(router(wifi={"band": "5", "channel": 52})).waits_for_dfs
     assert not change(router(wifi={"band": "5", "channel": 36})).waits_for_dfs
+
+
+def test_first_boot_with_preexisting_package_files_still_enables_units():
+    # Fresh Raspberry Pi OS images already ship /etc/nftables.conf and /etc/default/hostapd
+    # even though nftables.service is disabled.
+    stale_on_disk = {
+        "/etc/nftables.conf": "",
+        "/etc/default/hostapd": "",
+    }
+    plan = make_plan(DEFAULT, stale_on_disk, None)
+    for unit in ("hostapd", "dnsmasq", "nftables"):
+        assert (unit, "enable") in actions(plan)
+
+    forced = make_plan(DEFAULT, hashes(render(DEFAULT)), DEFAULT, force_enable=True)
+    # Even when previous is provided, force_enable upgrades touched units to enable
+    assert forced.empty
+    partial = dict(hashes(render(DEFAULT)))
+    partial["/etc/nftables.conf"] = "stale"
+    forced_nft = make_plan(DEFAULT, partial, DEFAULT, force_enable=True)
+    assert ("nftables", "enable") in actions(forced_nft)

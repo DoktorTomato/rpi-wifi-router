@@ -326,3 +326,173 @@ def test_validate_patch_reports_problems_and_risky(tmp_path):
         assert good["risky"] == ["mode"]
     finally:
         store.close()
+
+
+def test_boot_fresh_image_with_existing_nftables_conf_enables_service(tmp_path):
+    paths = Paths.resolve(state_dir=tmp_path, reset_flag=tmp_path / "factory-reset")
+    store = ConfigStore(paths.db)
+    fake = FakeAdapter()
+    # Simulate fresh Pi OS image: /etc/nftables.conf exists, but nftables.service is inactive/disabled
+    fake.files["/etc/nftables.conf"] = (b"flush ruleset\n", 0o644)
+    fake.service_states["nftables"] = "inactive"
+    try:
+        res = boot_recover(store, fake, paths=paths, default_doc=DEFAULT, health_timeout=0.05)
+        assert res["action"] == "boot_ok"
+        assert ("nftables", "enable") in fake.actions
+        assert fake.service_states["nftables"] == "active"
+        assert fake.nftables_loaded is True
+    finally:
+        store.close()
+
+
+def test_boot_single_health_failure_preserves_saved_config_and_recovers(tmp_path):
+    store, fake, paths, mgr = _make_manager(tmp_path)
+    try:
+        async def setup_custom():
+            res = await mgr.apply(
+                {"profiles": {"router": {"wifi": {"ssid": "PrivateHome", "passphrase": "SuperSecretPassword"}}}},
+                complete_setup=True,
+                actor="webui:admin",
+            )
+            await mgr.confirm(res["confirm_token"])
+            await mgr.shutdown()
+
+        asyncio.run(setup_custom())
+        saved_id = store.get_current().id
+        assert store.get_state().setup_completed is True
+
+        # Transient health check failure on first boot attempt must NOT drop to factory defaults
+        fake.fail_health_services.add("hostapd")
+        with pytest.raises(ApplyError):
+            boot_recover(store, fake, paths=paths, default_doc=DEFAULT, health_timeout=0.05, max_boot_failures=3)
+
+        assert store.get_current().id == saved_id
+        assert store.get_state().lkg_snapshot_id == saved_id
+        assert store.get_state().setup_completed is True
+        assert store.get_state().boot_failures == 1
+
+        # Next restart (after transient issue clears) boots straight into the saved config
+        fake.fail_health_services.clear()
+        ok = boot_recover(store, fake, paths=paths, default_doc=DEFAULT, health_timeout=0.05, max_boot_failures=3)
+        assert ok["action"] == "boot_ok"
+        assert ok["version"] == saved_id
+        assert store.get_state().setup_completed is True
+        assert store.get_state().boot_failures == 0
+        assert b"ssid=PrivateHome" in fake.files["/etc/hostapd/hostapd.conf"][0]
+    finally:
+        store.close()
+
+
+def test_boot_exhausted_failures_fallback_restores_saved_lkg_on_next_boot(tmp_path):
+    store, fake, paths, mgr = _make_manager(tmp_path)
+    try:
+        async def setup_custom():
+            res = await mgr.apply(
+                {"profiles": {"router": {"wifi": {"ssid": "OfficeNet", "passphrase": "OfficeStrongPass"}}}},
+                complete_setup=True,
+                actor="webui:admin",
+            )
+            await mgr.confirm(res["confirm_token"])
+            await mgr.shutdown()
+
+        asyncio.run(setup_custom())
+        saved_id = store.get_current().id
+
+        # Simulate a failure that affects only the saved config (e.g. saved 5GHz/bridge config fails, defaults succeed)
+        orig_is_active = fake.is_service_active
+
+        def fail_custom_only(unit: str) -> bool:
+            hostapd = fake.files.get("/etc/hostapd/hostapd.conf", (b"", 0))[0]
+            if unit == "hostapd" and b"ssid=OfficeNet" in hostapd:
+                return False
+            return orig_is_active(unit)
+
+        fake.is_service_active = fail_custom_only
+
+        # Attempts 1 and 2 fail without dropping to defaults
+        for expected_failures in (1, 2):
+            with pytest.raises(ApplyError):
+                boot_recover(store, fake, paths=paths, default_doc=DEFAULT, health_timeout=0.02, max_boot_failures=3)
+            assert store.get_current().id == saved_id
+            assert store.get_state().boot_failures == expected_failures
+
+        # Attempt 3 falls back to defaults while preserving LKG and boot_recovery metadata
+        fb = boot_recover(store, fake, paths=paths, default_doc=DEFAULT, health_timeout=0.02, max_boot_failures=3)
+        assert fb["action"] == "boot_fallback_default"
+        assert store.get_state().lkg_snapshot_id == saved_id
+        assert store.get_state().boot_recovery is not None
+        assert store.get_state().boot_recovery.restore_snapshot_id == saved_id
+        assert store.get_state().boot_recovery.restore_setup_completed is True
+
+        # On the next reboot after the fault clears, the preserved config is automatically restored
+        fake.is_service_active = orig_is_active
+        restored = boot_recover(store, fake, paths=paths, default_doc=DEFAULT, health_timeout=0.02, max_boot_failures=3)
+        assert restored["action"] == "boot_ok"
+        assert restored["version"] == saved_id
+        assert restored.get("restored_from_fallback") is True
+        assert store.get_current().id == saved_id
+        assert store.get_state().setup_completed is True
+        assert store.get_state().boot_recovery is None
+        assert b"ssid=OfficeNet" in fake.files["/etc/hostapd/hostapd.conf"][0]
+    finally:
+        store.close()
+
+
+def test_failed_auto_rollback_blocks_confirm_and_retries_until_restored(tmp_path):
+    paths = Paths.resolve(state_dir=tmp_path, reset_flag=tmp_path / "factory-reset")
+    store = ConfigStore(paths.db)
+    fake = FakeAdapter()
+    boot_recover(store, fake, paths=paths, default_doc=DEFAULT, health_timeout=0.05)
+    mgr = ConfigManager(
+        store,
+        fake,
+        paths=paths,
+        default_doc=DEFAULT,
+        dfs_startup_timeout=1.0,
+        dfs_poll_interval=0.01,
+        confirm_timeout_override=0.04,
+        health_timeout=0.02,
+        rollback_retry_interval=0.15,
+        rollback_retry_max_interval=0.30,
+    )
+    try:
+        async def scenario():
+            v1 = store.get_current().id
+            res = await mgr.apply({"profiles": {"router": {"wifi": {"ssid": "TemporaryBad"}}}})
+            assert res["status"] == "pending_confirm"
+            token = res["confirm_token"]
+
+            # Make rollback health check fail initially (after old files are already written back to disk)
+            fake.fail_health_services.add("hostapd")
+            for _ in range(40):
+                if mgr.apply_state == "failed":
+                    break
+                await asyncio.sleep(0.01)
+
+            # Rollback was attempted and failed; files on disk already reverted to old SSID
+            assert mgr.apply_state == "failed"
+            assert store.get_state().pending is not None
+            assert store.get_state().pending.rollback_attempted is True
+            assert b"ssid=RPi-Router-Setup" in fake.files["/etc/hostapd/hostapd.conf"][0]
+
+            # Confirm MUST be rejected so the bad config cannot be committed as current/LKG
+            with pytest.raises(NoPendingConfirmError):
+                await mgr.confirm(token)
+            assert store.get_state().lkg_snapshot_id == v1
+
+            # Once the transient fault clears, the retry loop completes the rollback cleanly
+            fake.fail_health_services.clear()
+            for _ in range(50):
+                if store.get_state().pending is None:
+                    break
+                await asyncio.sleep(0.02)
+
+            assert store.get_state().pending is None
+            assert store.get_current().id == v1
+            assert mgr.apply_state == "idle"
+            assert b"ssid=RPi-Router-Setup" in fake.files["/etc/hostapd/hostapd.conf"][0]
+            await mgr.shutdown()
+
+        asyncio.run(scenario())
+    finally:
+        store.close()

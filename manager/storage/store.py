@@ -29,7 +29,9 @@ CREATE TABLE IF NOT EXISTS state (
     current_snapshot_id INTEGER REFERENCES snapshots(id),
     lkg_snapshot_id INTEGER REFERENCES snapshots(id),
     setup_completed INTEGER NOT NULL DEFAULT 0,
-    pending_json TEXT
+    pending_json TEXT,
+    boot_failures INTEGER NOT NULL DEFAULT 0,
+    boot_recovery_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -101,6 +103,7 @@ class PendingConfirm:
     expires_at: Optional[str]  # ISO UTC; None while waiting for DFS AP startup
     risky: Tuple[str, ...]
     waits_for_dfs: bool = False
+    rollback_attempted: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -111,6 +114,7 @@ class PendingConfirm:
             "expires_at": self.expires_at,
             "risky": list(self.risky),
             "waits_for_dfs": self.waits_for_dfs,
+            "rollback_attempted": self.rollback_attempted,
         }
 
     @classmethod
@@ -123,6 +127,7 @@ class PendingConfirm:
             expires_at=data.get("expires_at"),
             risky=tuple(data.get("risky", ())),
             waits_for_dfs=bool(data.get("waits_for_dfs", False)),
+            rollback_attempted=bool(data.get("rollback_attempted", False)),
         )
 
     def remaining_seconds(self, now: Optional[datetime] = None) -> Optional[int]:
@@ -144,11 +149,34 @@ class PendingConfirm:
 
 
 @dataclass(frozen=True)
+class BootRecovery:
+    """Tracks a saved snapshot to retry on the next boot after an emergency fallback."""
+
+    restore_snapshot_id: int
+    restore_setup_completed: bool
+
+    def to_dict(self) -> dict:
+        return {
+            "restore_snapshot_id": self.restore_snapshot_id,
+            "restore_setup_completed": self.restore_setup_completed,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "BootRecovery":
+        return cls(
+            restore_snapshot_id=int(data["restore_snapshot_id"]),
+            restore_setup_completed=bool(data.get("restore_setup_completed", False)),
+        )
+
+
+@dataclass(frozen=True)
 class StoreState:
     current_snapshot_id: Optional[int]
     lkg_snapshot_id: Optional[int]
     setup_completed: bool
     pending: Optional[PendingConfirm]
+    boot_failures: int = 0
+    boot_recovery: Optional[BootRecovery] = None
 
 
 @dataclass(frozen=True)
@@ -205,6 +233,11 @@ class ConfigStore:
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.executescript(_SCHEMA)
+            cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(state)").fetchall()}
+            if "boot_failures" not in cols:
+                self._conn.execute("ALTER TABLE state ADD COLUMN boot_failures INTEGER NOT NULL DEFAULT 0")
+            if "boot_recovery_json" not in cols:
+                self._conn.execute("ALTER TABLE state ADD COLUMN boot_recovery_json TEXT")
             self._conn.execute(
                 "INSERT OR IGNORE INTO state (id, current_snapshot_id, lkg_snapshot_id, setup_completed, pending_json) "
                 "VALUES (1, NULL, NULL, 0, NULL)"
@@ -224,11 +257,18 @@ class ConfigStore:
     def _get_state_unlocked(self) -> StoreState:
         row = self._conn.execute("SELECT * FROM state WHERE id = 1").fetchone()
         pending = PendingConfirm.from_dict(json.loads(row["pending_json"])) if row["pending_json"] else None
+        recovery = (
+            BootRecovery.from_dict(json.loads(row["boot_recovery_json"]))
+            if row["boot_recovery_json"]
+            else None
+        )
         return StoreState(
             current_snapshot_id=row["current_snapshot_id"],
             lkg_snapshot_id=row["lkg_snapshot_id"],
             setup_completed=bool(row["setup_completed"]),
             pending=pending,
+            boot_failures=int(row["boot_failures"] or 0),
+            boot_recovery=recovery,
         )
 
     def _insert_snapshot_unlocked(
@@ -267,6 +307,8 @@ class ConfigStore:
         if state.pending is not None:
             protected.add(state.pending.previous_snapshot_id)
             protected.add(state.pending.target_snapshot_id)
+        if state.boot_recovery is not None:
+            protected.add(state.boot_recovery.restore_snapshot_id)
 
         rows = self._conn.execute("SELECT id FROM snapshots ORDER BY id DESC").fetchall()
         keep = {int(r["id"]) for r in rows[: self.retention]} | protected
@@ -368,11 +410,18 @@ class ConfigStore:
             snap = self._insert_snapshot_unlocked(doc, file_hashes, actor=actor, reason=reason, now=now)
             setup = False if reset_setup else (True if complete_setup else state.setup_completed)
             lkg_id = snap.id if set_lkg else state.lkg_snapshot_id
-            self._conn.execute(
-                "UPDATE state SET current_snapshot_id = ?, lkg_snapshot_id = ?, setup_completed = ?, pending_json = NULL "
-                "WHERE id = 1",
-                (snap.id, lkg_id, int(setup)),
-            )
+            if set_lkg:
+                self._conn.execute(
+                    "UPDATE state SET current_snapshot_id = ?, lkg_snapshot_id = ?, setup_completed = ?, "
+                    "pending_json = NULL, boot_failures = 0, boot_recovery_json = NULL WHERE id = 1",
+                    (snap.id, lkg_id, int(setup)),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE state SET current_snapshot_id = ?, lkg_snapshot_id = ?, setup_completed = ?, pending_json = NULL "
+                    "WHERE id = 1",
+                    (snap.id, lkg_id, int(setup)),
+                )
             self._prune_unlocked()
             self._conn.commit()
             return snap
@@ -427,7 +476,8 @@ class ConfigStore:
                 raise RuntimeError("No pending confirmation to commit")
             target_id = state.pending.target_snapshot_id
             self._conn.execute(
-                "UPDATE state SET current_snapshot_id = ?, lkg_snapshot_id = ?, pending_json = NULL WHERE id = 1",
+                "UPDATE state SET current_snapshot_id = ?, lkg_snapshot_id = ?, pending_json = NULL, "
+                "boot_failures = 0, boot_recovery_json = NULL WHERE id = 1",
                 (target_id, target_id),
             )
             self._prune_unlocked()
@@ -444,6 +494,7 @@ class ConfigStore:
         setup_completed: Optional[bool] = None,
         file_hashes: Optional[Mapping[str, str]] = None,
         set_lkg: bool = False,
+        clear_recovery: bool = False,
     ) -> Snapshot:
         with self._lock:
             snap = self.get_snapshot(snapshot_id)
@@ -461,16 +512,38 @@ class ConfigStore:
             next_pending = None if clear_pending else (
                 json.dumps(state.pending.to_dict(), sort_keys=True) if state.pending else None
             )
+            next_recovery = None if clear_recovery else (
+                json.dumps(state.boot_recovery.to_dict(), sort_keys=True) if state.boot_recovery else None
+            )
             self._conn.execute(
-                "UPDATE state SET current_snapshot_id = ?, lkg_snapshot_id = ?, setup_completed = ?, pending_json = ? "
-                "WHERE id = 1",
-                (snapshot_id, next_lkg, int(next_setup), next_pending),
+                "UPDATE state SET current_snapshot_id = ?, lkg_snapshot_id = ?, setup_completed = ?, "
+                "pending_json = ?, boot_recovery_json = ? WHERE id = 1",
+                (snapshot_id, next_lkg, int(next_setup), next_pending, next_recovery),
             )
             self._prune_unlocked()
             self._conn.commit()
             restored = self.get_snapshot(snapshot_id)
             assert restored is not None
             return restored
+
+    def increment_boot_failures(self) -> int:
+        with self._lock:
+            self._conn.execute("UPDATE state SET boot_failures = COALESCE(boot_failures, 0) + 1 WHERE id = 1")
+            row = self._conn.execute("SELECT boot_failures FROM state WHERE id = 1").fetchone()
+            self._conn.commit()
+            return int(row["boot_failures"])
+
+    def reset_boot_failures(self) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE state SET boot_failures = 0 WHERE id = 1")
+            self._conn.commit()
+
+    def set_boot_recovery(self, recovery: Optional[BootRecovery]) -> None:
+        with self._lock:
+            payload = json.dumps(recovery.to_dict(), sort_keys=True) if recovery is not None else None
+            self._conn.execute("UPDATE state SET boot_recovery_json = ? WHERE id = 1", (payload,))
+            self._prune_unlocked()
+            self._conn.commit()
 
     def set_setup_completed(self, completed: bool) -> None:
         with self._lock:
