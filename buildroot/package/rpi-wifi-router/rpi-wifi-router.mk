@@ -4,7 +4,7 @@
 #
 ################################################################################
 
-RPI_WIFI_ROUTER_VERSION = local
+RPI_WIFI_ROUTER_SOURCE =
 RPI_WIFI_ROUTER_REPO_DIR = $(abspath $(BR2_EXTERNAL_RPI_WIFI_ROUTER_PATH)/..)
 RPI_WIFI_ROUTER_INSTALL_DIR = $(TARGET_DIR)/opt/rpi-wifi-router
 RPI_WIFI_ROUTER_DEPENDENCIES = \

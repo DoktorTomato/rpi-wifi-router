@@ -326,6 +326,7 @@ build_frontend
 echo ">>> Applying ${DEFCONFIG_NAME}..."
 make "${MAKE_COMMON[@]}" "${DEFCONFIG_NAME}"
 validate_config
+make "${MAKE_COMMON[@]}" rpi-wifi-router-show-depends >/dev/null
 
 if [ "${CHECK_CONFIG}" -eq 1 ]; then
     echo ">>> Configuration validation succeeded (--check-config)."

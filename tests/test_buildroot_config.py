@@ -112,6 +112,7 @@ def test_users_table_and_package_mk_align_with_systemd_units():
     assert re.search(r"^router-web\s+", users, re.MULTILINE)
 
     pkg_mk = _read(BR_ROOT / "package" / "rpi-wifi-router" / "rpi-wifi-router.mk")
+    assert "RPI_WIFI_ROUTER_SOURCE =" in pkg_mk
     assert "/opt/rpi-wifi-router" in pkg_mk
     assert "/usr/bin/python3" in pkg_mk
     assert "webui/static/index.html" in pkg_mk
