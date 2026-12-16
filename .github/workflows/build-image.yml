@@ -56,8 +56,9 @@ jobs:
             file findutils flex gawk git gzip libncurses-dev libssl-dev make \
             openssl patch perl python3 rsync sed tar unzip wget xz-utils zstd
 
-      - name: Cache Buildroot download archive
-        uses: actions/cache@v4
+      - name: Restore Buildroot download cache
+        id: cache-dl
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/br-work/dl
           key: br-dl-${{ hashFiles('buildroot/version.env', 'buildroot/configs/rpi4_router_defconfig') }}
@@ -89,6 +90,13 @@ jobs:
             --output-dir "${GITHUB_WORKSPACE}/dist" \
             --image-name "${{ steps.meta.outputs.image_name }}"
           ls -lh "${GITHUB_WORKSPACE}/dist"
+
+      - name: Save Buildroot download cache
+        if: always() && steps.cache-dl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/br-work/dl
+          key: ${{ steps.cache-dl.outputs.cache-primary-key }}
 
       - name: Upload firmware artifact (.img.xz + SHA-256)
         uses: actions/upload-artifact@v4

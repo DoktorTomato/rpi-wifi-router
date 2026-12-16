@@ -309,6 +309,11 @@ if grep -qi microsoft /proc/version 2>/dev/null; then
     export PATH
 fi
 
+# Ensure board hook scripts are executable even when checked out on Windows without +x mode
+chmod +x \
+    "${BR_EXTERNAL}/board/rpi4-router/post-build.sh" \
+    "${BR_EXTERNAL}/board/rpi4-router/post-image.sh"
+
 fetch_buildroot
 
 if [ "${RUN_MENUCONFIG}" -eq 1 ]; then
