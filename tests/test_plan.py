@@ -1,6 +1,6 @@
 import pytest
 
-from conftest import DEFAULT, bridge, patched, router, station
+from conftest import DEFAULT, bridge, iot_router, patched, router, station
 from manager.core.plan import Action, hashes, make_plan
 from manager.core.render import render
 
@@ -162,3 +162,24 @@ def test_first_boot_with_preexisting_package_files_still_enables_units():
     partial["/etc/nftables.conf"] = "stale"
     forced_nft = make_plan(DEFAULT, partial, DEFAULT, force_enable=True)
     assert ("nftables", "enable") in actions(forced_nft)
+
+
+def test_enabling_iot():
+    plan = change(iot_router())
+    assert actions(plan) == [
+        ("systemd", "daemon-reload"),
+        ("sysctl", "apply"),
+        ("hostapd", "restart"),
+        ("dnsmasq", "restart"),
+        ("nftables", "reload"),
+    ]
+    assert plan.risky == ("iot",)
+
+
+@pytest.mark.parametrize("new", [DEFAULT, bridge(), station()])
+def test_disabling_iot_turns_isolation_off(new):
+    done = actions(change(new, old=iot_router()))
+    assert ("wifi-isolation", "off") in done
+    for later in (("hostapd", "restart"), ("hostapd", "disable")):
+        if later in done:
+            assert done.index(("wifi-isolation", "off")) < done.index(later)

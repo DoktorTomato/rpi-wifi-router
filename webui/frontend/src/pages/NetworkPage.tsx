@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
-  Cpu,
   Eye,
   EyeOff,
   Lock,
@@ -21,6 +20,7 @@ import type {
   PortForward,
   RouterProfile,
 } from "../api/types";
+import { IotSettings, iotPatch, iotProblems } from "../components/IotSettings";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { StationSettings } from "../components/StationSettings";
 import { Field, SectionCard, StatusPill, ValidationSummary, inputClass } from "../components/ui";
@@ -52,6 +52,7 @@ export function NetworkPage() {
   // Router profile draft
   const [routerDraft, setRouterDraft] = useState<RouterProfile | null>(null);
   const [routerDnsText, setRouterDnsText] = useState("");
+  const [iotPassphrase, setIotPassphrase] = useState("");
 
   // Bridge profile draft
   const [bridgeDraft, setBridgeDraft] = useState<BridgeProfile | null>(null);
@@ -69,6 +70,7 @@ export function NetworkPage() {
     const b = structuredClone(data.config.profiles.bridge);
     setRouterDraft(r);
     setRouterDnsText(r.lan.dns.upstreams.join(", "));
+    setIotPassphrase("");
     setBridgeDraft(b);
     setBridgeDnsText((b.management.dns ?? []).join(", "));
     setEditTab(keepTab ?? data.config.active_mode);
@@ -201,6 +203,11 @@ export function NetworkPage() {
 
   const handleSaveRouter = async (e: React.FormEvent) => {
     e.preventDefault();
+    const missing = iotProblems(routerDraft.iot, iotPassphrase);
+    if (missing.length > 0) {
+      workflow.setProblems(missing);
+      return;
+    }
     const wanPatch: Record<string, unknown> =
       routerDraft.wan.method === "dhcp"
         ? { method: "dhcp", address: null, prefix: null, gateway: null }
@@ -258,6 +265,7 @@ export function NetworkPage() {
           nat: { enabled: routerDraft.nat.enabled },
           port_forwards: portForwards,
           wan_ssh: routerDraft.wan_ssh,
+          iot: iotPatch(routerDraft.iot, iotPassphrase),
         },
       },
     };
@@ -273,6 +281,9 @@ export function NetworkPage() {
         ...(lanChanged
           ? [`Reconnect to the router at its new LAN IP: http://${routerDraft.lan.address.trim()}`]
           : ["Wait for network interfaces to reload and refresh your connection."]),
+        ...(routerDraft.iot.enabled
+          ? ["If the Wi-Fi drops, rejoin with the main password. Devices on the IoT password cannot open this page."]
+          : []),
         "Click Confirm & Keep in the amber banner before the timer expires.",
       ],
       newUrl,
@@ -327,7 +338,6 @@ export function NetworkPage() {
   };
 
   const stationCap = capabilities?.modes.station;
-  const iotCap = capabilities?.features.iot;
 
   return (
     <div className="space-y-6">
@@ -1089,17 +1099,16 @@ export function NetworkPage() {
             </div>
           </SectionCard>
 
-          {/* IoT Isolation Placeholder */}
-          <SectionCard
-            title="IoT Network Isolation"
-            description="Dedicated isolated segment for IoT devices (internet-only access)."
-            badge={<StatusPill tone="slate">Coming Soon</StatusPill>}
-          >
-            <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600">
-              <Cpu className="h-4 w-4 shrink-0 text-slate-400" />
-              <span>{iotCap?.reason || "IoT isolation mechanism is not enabled yet."}</span>
-            </div>
-          </SectionCard>
+          <IotSettings
+            iot={routerDraft.iot}
+            onChange={(iot) => setRouterDraft({ ...routerDraft, iot })}
+            passphrase={iotPassphrase}
+            onPassphraseChange={setIotPassphrase}
+            problems={workflow.problems}
+            capability={capabilities?.features.iot}
+            live={status?.iot}
+            band={cfgData.config.profiles.router.wifi.band}
+          />
 
           <div className="flex items-center justify-end gap-3">
             <button

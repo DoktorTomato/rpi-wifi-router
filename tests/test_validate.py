@@ -1,7 +1,9 @@
 import pytest
 
-from conftest import DEFAULT, bridge, patched, router, station
+from conftest import DEFAULT, bridge, iot_router, patched, router, station
 from manager.core.channels import Capabilities
+from manager.core.derive import derive, wpa_psk
+from manager.core.document import merge_patch
 from manager.core.validate import prepare, validate
 from manager.errors import ConfigError
 
@@ -116,7 +118,12 @@ def test_inactive_profile_is_only_checked_structurally():
     (router(port_forwards=[forward(external_port=22)], wan_ssh=True),
      "profiles.router.port_forwards.0.external_port"),
     (router(port_forwards=[forward()], nat={"enabled": False}), "profiles.router.port_forwards"),
-    (router(iot={"enabled": True}), "profiles.router.iot.enabled"),
+    (router(iot={"enabled": True}), "profiles.router.iot"),  # no passphrase
+    (iot_router(address="192.168.10.129"), "profiles.router.iot.address"),  # overlaps the LAN
+    (iot_router(range_start="192.168.21.50"), "profiles.router.iot.range_start"),  # outside the subnet
+    (iot_router(range_start="192.168.20.160"), "profiles.router.iot.range_start"),  # after range_end
+    (iot_router(range_start="192.168.20.1"), "profiles.router.iot.range_start"),  # contains the router
+    (iot_router(passphrase="rpi-router-setup"), "profiles.router.iot.passphrase"),  # same as the main Wi-Fi
     (wifi(channel=14), "profiles.router.wifi.channel"),
     (wifi(band="5", channel=6), "profiles.router.wifi.channel"),
     (wifi(ssid="і" * 17), "profiles.router.wifi.ssid"),
@@ -167,3 +174,52 @@ def test_errors_never_quote_secrets(doc):
 
 def test_old_flat_config_is_rejected():
     assert validate({"schema_version": 1, "mode": "router", "wifi": {}})
+
+
+def test_iot_enabled_is_valid():
+    assert validate(iot_router()) == []
+
+
+def test_stored_documents_without_iot_fields_stay_valid():
+    doc = patched({})
+    doc["profiles"]["router"]["iot"] = {"enabled": False}
+    assert validate(doc) == []
+
+
+def test_iot_overlapping_static_wan():
+    doc = merge_patch(iot_router(), {"profiles": {"router": {
+        "wan": {"method": "static", "address": "192.168.20.9", "prefix": 24, "gateway": "192.168.20.254"},
+        "lan": {"dns": {"upstreams": ["1.1.1.1"]}},
+    }}})
+    assert paths(doc) == ["profiles.router.iot.address"]
+
+
+def test_iot_rules_are_skipped_when_off():
+    assert validate(iot_router(enabled=False, address="192.168.10.129")) == []
+
+
+def test_wpa_psk_matches_the_ieee_test_vector():
+    assert wpa_psk("password", "IEEE") == "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"
+
+
+@pytest.mark.parametrize("doc", [DEFAULT, bridge(), station()])
+def test_iot_is_none_when_off(doc):
+    assert derive(doc)["iot"] is None
+
+
+def test_iot_render_model():
+    doc = iot_router()
+    del doc["profiles"]["router"]["iot"]["lease_time"]
+    model = derive(doc)
+    assert model["lan"]["network"] == "192.168.10.0/24"
+    assert model["iot"] == {
+        "address": "192.168.20.1",
+        "prefix": 24,
+        "netmask": "255.255.255.0",
+        "network": "192.168.20.0/24",
+        "range_start": "192.168.20.50",
+        "range_end": "192.168.20.150",
+        "lease_time": "12h",
+        "psk": wpa_psk("iot-passphrase", "RPi-Router-Setup"),
+    }
+    assert model["wifi"]["psk"] == wpa_psk("rpi-router-setup", "RPi-Router-Setup")

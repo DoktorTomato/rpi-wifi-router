@@ -127,8 +127,11 @@ Collects a read-only snapshot of live network, Wi-Fi, DHCP, service, and manager
   - `wan` — passive upstream state `{interface, has_ip, address, has_default_route, gateway}` (no external pings).
   - `interfaces` — list of `{name, state, mac, ipv4, speed_mbps, rx_bytes, tx_bytes}` for `eth0`, `wlan0`, `br0`, etc.
   - `wifi` — `{interface, ssid, band, channel, dfs, state, stations}` where each station has `{mac, signal_dbm, rx_bytes, tx_bytes, connected_seconds}`.
+  - `uplink` — station mode only (otherwise `null`): `{connected}`, plus `{bssid, ssid, frequency_mhz, signal_dbm}` when connected to the upstream Wi-Fi.
+  - `warnings` — list of strings; e.g. when the upstream subnet overlaps the LAN (station mode) or the IoT subnet (router mode), or when IoT isolation is enabled but not active.
+  - `iot` — `{enabled, enforced}`. `enforced` is true only when the Wi-Fi chip reports client isolation and the firewall has its device sets.
   - `dhcp_leases` — list of `{mac, ip, hostname, expires_at}` (empty in bridge mode).
-  - `clients` — Wi-Fi stations and DHCP leases merged by MAC: `{mac, ip, hostname, connected_wifi, signal_dbm, lease_expires_at}`.
+  - `clients` — Wi-Fi stations and DHCP leases merged by MAC: `{mac, ip, hostname, connected_wifi, signal_dbm, lease_expires_at, segment}`. `segment` is `"main"` or `"iot"` by the password the device used; `null` when IoT is off, the device is not connected, or it is not identified yet (it has no network access until then). In station mode only DHCP leases (wired clients on `eth0`).
   - `services` — map of systemd states for `hostapd`, `dnsmasq`, `nftables`, and `NetworkManager`.
 
 #### `capabilities.get` (`client.capabilities(country=None)`)
@@ -138,6 +141,13 @@ Reports which modes, features, and Wi-Fi channels are supported by the current s
   - `modes` — support flag and optional reason for `router`, `bridge`, and `station`.
   - `features` — support flag and optional reason for `iot`.
   - `wifi` — `{ap, dfs, countries, country, channels}` where `channels` lists `{channel, dfs, allowed}` per band (`"2.4"` and `"5"`).
+
+#### `wifi.scan` (`client.scan_wifi()`)
+Lists nearby Wi-Fi networks for choosing the station-mode uplink. Exclusive like `config.apply` (`BUSY` while an apply runs).
+In router and bridge mode a temporary client interface is added next to the access point; the radio briefly leaves the AP's channel, so the Pi's own Wi-Fi clients may notice a short hiccup.
+- **Parameters:** none.
+- **Returns:** `{networks: [{ssid, channel, signal, security}]}`, strongest first, one entry per SSID, hidden networks omitted. `security` is `wpa2-psk`, `wpa3-sae` or `open`.
+- **Web UI:** `POST /api/wifi/scan` (authenticated, CSRF-protected).
 
 ---
 

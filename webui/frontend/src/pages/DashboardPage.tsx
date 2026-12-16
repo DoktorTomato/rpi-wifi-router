@@ -273,7 +273,10 @@ export function DashboardPage() {
                       return (
                         <tr key={client.mac} className="hover:bg-slate-50/70">
                           <td className="py-3 pr-4">
-                            <p className="font-medium text-slate-900">{client.hostname || "Unknown device"}</p>
+                            <div className="flex items-center gap-2">
+                              <p className="font-medium text-slate-900">{client.hostname || "Unknown device"}</p>
+                              {client.segment === "iot" && <StatusPill tone="blue">IoT</StatusPill>}
+                            </div>
                             <p className="font-mono text-xs text-slate-500">{client.mac}</p>
                           </td>
                           <td className="py-3 pr-4 font-mono text-xs text-slate-700">{client.ip || "—"}</td>

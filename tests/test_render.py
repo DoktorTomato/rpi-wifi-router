@@ -4,8 +4,9 @@ import shutil
 
 import pytest
 
-from conftest import DEFAULT, ROOT, bridge, patched, router, station
+from conftest import DEFAULT, ROOT, bridge, iot_router, patched, router, station
 from manager.core.channels import Capabilities
+from manager.core.derive import derive
 from manager.core.files import FILES
 from manager.core.render import TEMPLATES, keyfile_string, render, ssid_bytes
 from manager.core.validate import prepare
@@ -30,6 +31,7 @@ CASES = {
             {"protocol": "tcp", "external_port": 8080, "internal_ip": "192.168.10.20", "internal_port": 80},
         ],
     ),
+    "router_iot": iot_router(),
     "bridge_default": bridge(),
     "bridge_static": bridge(management={
         "method": "static", "address": "192.168.1.5", "prefix": 24, "gateway": "192.168.1.1", "dns": ["192.168.1.1"],
@@ -77,6 +79,8 @@ def secret_line(doc):
     if doc["active_mode"] == "station":
         uplink = profile["uplink"]
         return None if uplink["security"] == "open" else ("psk=" + keyfile_string(uplink["passphrase"])).encode()
+    if doc["active_mode"] == "router" and profile["iot"]["enabled"]:
+        return b"keyid=main 00:00:00:00:00:00 " + derive(doc)["wifi"]["psk"].encode()
     return b"wpa_passphrase=" + profile["wifi"]["passphrase"].encode()
 
 
@@ -119,3 +123,74 @@ def test_order_of_lists_does_not_change_output():
     reordered = patched({})
     reordered["profiles"]["router"]["port_forwards"] = list(reversed(forwards))
     assert tree(base) == tree(reordered)
+
+
+def files_of(doc):
+    return {f.path: f for f in render(prepare(doc))}
+
+
+def test_iot_files_only_when_enabled():
+    extra = {"/etc/hostapd/hostapd.wpa_psk", "/etc/systemd/system/hostapd.service.d/wifi-isolation.conf"}
+    assert extra <= set(files_of(iot_router()))
+    assert not extra & set(files_of(DEFAULT))
+
+
+def test_iot_psk_file():
+    f = files_of(iot_router())["/etc/hostapd/hostapd.wpa_psk"]
+    model = derive(iot_router())
+    assert f.perms == 0o600
+    assert f.content.decode().splitlines() == [
+        "keyid=main 00:00:00:00:00:00 " + model["wifi"]["psk"],
+        "keyid=iot 00:00:00:00:00:00 " + model["iot"]["psk"],
+    ]
+
+
+def test_no_plain_passphrase_is_rendered_with_iot():
+    blob = b"".join(f.content for f in files_of(iot_router()).values())
+    assert b"iot-passphrase" not in blob and b"rpi-router-setup" not in blob
+
+
+def test_iot_dhcp_does_not_depend_on_the_main_dhcp_server():
+    doc = iot_router()
+    doc["profiles"]["router"]["lan"]["dhcp"]["enabled"] = False
+    text = files_of(doc)["/etc/dnsmasq.d/router.conf"].content.decode()
+    assert "dhcp-range=tag:iot," in text and "tag:!iot" not in text
+
+
+def nft(doc):
+    return files_of(doc)["/etc/nftables.conf"].content.decode()
+
+
+def test_unidentified_devices_are_dropped():
+    text = nft(iot_router())
+    segment = text[text.index("chain segment"):text.index("chain input")]
+    assert "ether saddr != @iot_macs drop" in segment
+    assert segment.index("ether saddr @main_macs accept") < segment.index("ether saddr != @iot_macs drop")
+
+
+def test_iot_rules_come_before_the_general_accepts():
+    text = nft(iot_router())
+    assert text.index("ether saddr @iot_macs drop") < text.index("ipv6-icmp } accept")
+    assert text.index("ip daddr { 10.0.0.0/8") < text.index('iifname "wlan0" oifname "eth0" accept')
+
+
+def test_no_iot_sets_when_disabled():
+    assert "macs" not in nft(DEFAULT) and "table arp" not in nft(DEFAULT)
+
+
+def test_dhcp_from_an_old_address_reaches_the_router():
+    # A device that changed segment asks to renew its old address. dnsmasq must get that to refuse it.
+    text = nft(iot_router())
+    segment = text[text.index("chain segment"):text.index("chain input")]
+    dhcp = "fib daddr type { local, broadcast } udp dport 67 accept"
+    assert segment.index("@main_macs " + dhcp) < segment.index("@main_macs ip saddr")
+    unidentified = segment.index("ether saddr != @iot_macs drop")
+    assert unidentified < segment.index("    " + dhcp) < segment.index("    ip saddr != ")
+
+
+def test_dnsmasq_comes_back_after_a_crash_only_with_iot():
+    path = "/etc/systemd/system/dnsmasq.service.d/keep-running.conf"
+    text = {f.path: f.content.decode() for f in render(iot_router())}[path]
+    assert "Restart=on-failure" in text
+    assert "StartLimitIntervalSec=0" in text  # several new IoT devices in a row each restart it
+    assert path not in {f.path for f in render(DEFAULT)}

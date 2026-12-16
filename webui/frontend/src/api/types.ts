@@ -77,6 +77,7 @@ export interface MergedClient {
   connected_wifi: boolean;
   signal_dbm: number | null;
   lease_expires_at: number | null;
+  segment: "main" | "iot" | null;
 }
 
 export interface UplinkStatus {
@@ -100,6 +101,7 @@ export interface RouterStatus {
   interfaces: InterfaceInfo[];
   wifi: WifiStatus;
   uplink: UplinkStatus | null;
+  iot: { enabled: boolean; enforced: boolean };
   warnings: string[];
   dhcp_leases: DhcpLease[];
   clients: MergedClient[];
@@ -168,6 +170,17 @@ export interface WanConfig {
   gateway?: string;
 }
 
+export interface IotConfig {
+  enabled: boolean;
+  passphrase?: string;
+  psk_set?: boolean;
+  address?: string;
+  prefix?: number;
+  range_start?: string;
+  range_end?: string;
+  lease_time?: string;
+}
+
 export interface RouterProfile {
   wan: WanConfig;
   lan: {
@@ -189,7 +202,7 @@ export interface RouterProfile {
   nat: { enabled: boolean };
   port_forwards: PortForward[];
   wan_ssh: boolean;
-  iot: { enabled: false };
+  iot: IotConfig;
 }
 
 export interface UplinkConfig {

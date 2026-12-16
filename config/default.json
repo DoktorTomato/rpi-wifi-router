@@ -31,7 +31,14 @@
       "nat": { "enabled": true },
       "port_forwards": [],
       "wan_ssh": false,
-      "iot": { "enabled": false }
+      "iot": {
+        "enabled": false,
+        "address": "192.168.20.1",
+        "prefix": 24,
+        "range_start": "192.168.20.50",
+        "range_end": "192.168.20.150",
+        "lease_time": "12h"
+      }
     },
     "bridge": {
       "management": { "method": "dhcp" },

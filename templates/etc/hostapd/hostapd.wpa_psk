@@ -1,0 +1,2 @@
+keyid=main 00:00:00:00:00:00 {{ wifi.psk }}
+keyid=iot 00:00:00:00:00:00 {{ iot.psk }}

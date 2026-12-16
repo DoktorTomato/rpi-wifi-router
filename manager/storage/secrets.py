@@ -1,4 +1,4 @@
-"""Secret masking and preservation for Wi-Fi passphrases (AP `wifi` and station `uplink`)."""
+"""Secret masking and preservation for Wi-Fi passphrases (AP `wifi`, station `uplink` and router `iot`)."""
 from __future__ import annotations
 
 import copy
@@ -7,7 +7,7 @@ from typing import Any
 from ..core.document import merge_patch
 
 
-SECRET_SECTIONS = ("wifi", "uplink")
+SECRET_SECTIONS = ("wifi", "uplink", "iot")
 
 
 def _iter_secret_sections(doc: Any):
