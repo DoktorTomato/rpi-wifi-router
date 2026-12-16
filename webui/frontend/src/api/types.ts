@@ -179,6 +179,7 @@ export interface IotConfig {
   range_start?: string;
   range_end?: string;
   lease_time?: string;
+  allow_device_to_device?: boolean;
 }
 
 export interface RouterProfile {

@@ -33,6 +33,7 @@
       "wan_ssh": false,
       "iot": {
         "enabled": false,
+        "allow_device_to_device": false,
         "address": "192.168.20.1",
         "prefix": 24,
         "range_start": "192.168.20.50",

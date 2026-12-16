@@ -176,6 +176,11 @@ def test_enabling_iot():
     assert plan.risky == ("iot",)
 
 
+def test_allowing_iot_devices_only_reloads_the_firewall():
+    plan = change(iot_router(allow_device_to_device=True), old=iot_router())
+    assert actions(plan) == [("nftables", "reload")]
+
+
 @pytest.mark.parametrize("new", [DEFAULT, bridge(), station()])
 def test_disabling_iot_turns_isolation_off(new):
     done = actions(change(new, old=iot_router()))
