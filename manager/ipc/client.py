@@ -202,6 +202,9 @@ class ManagerClient:
     async def status(self) -> Dict[str, Any]:
         return await self.call("status.get")
 
+    async def scan_wifi(self) -> Dict[str, Any]:
+        return await self.call("wifi.scan", timeout=30.0)
+
     async def capabilities(self, *, country: Optional[str] = None) -> Dict[str, Any]:
         params = {"country": country} if country is not None else {}
         return await self.call("capabilities.get", params)

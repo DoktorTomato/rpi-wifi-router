@@ -25,10 +25,10 @@ def build_capabilities(caps: Capabilities, country: str) -> Dict[str, Any]:
         "modes": {
             "router": {"supported": caps.ap, "reason": ap_reason},
             "bridge": {"supported": caps.ap, "reason": ap_reason},
-            "station": {"supported": False, "reason": "Station mode is not implemented yet"},
+            "station": {"supported": True, "reason": None},
         },
         "features": {
-            "iot": {"supported": False, "reason": "IoT isolation mechanism is not selected yet"},
+            "iot": {"supported": caps.ap, "reason": ap_reason},
         },
         "wifi": {
             "ap": caps.ap,

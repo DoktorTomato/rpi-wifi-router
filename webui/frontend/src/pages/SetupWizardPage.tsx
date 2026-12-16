@@ -480,7 +480,7 @@ export function SetupWizardPage() {
               </div>
               <p className="mt-2.5 text-sm font-semibold text-slate-700">Station Mode</p>
               <p className="mt-1 text-xs text-slate-500">
-                {caps?.modes.station.reason || "Station mode is not implemented yet."}
+                Station mode is configured on the Network page after setup.
               </p>
             </div>
           </div>

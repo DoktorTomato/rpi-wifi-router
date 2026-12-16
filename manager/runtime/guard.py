@@ -9,7 +9,7 @@ import time
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional
 
-from ..adapters.base import SystemAdapter
+from ..adapters.base import AdapterError, SystemAdapter
 from ..core.document import load_json
 from ..core.files import BY_PATH
 from ..core.migrate import migrate
@@ -35,9 +35,20 @@ from ..storage.secrets import (
 from ..storage.store import ConfigStore, PendingConfirm, Snapshot, format_iso, parse_iso, utc_now
 from .apply import execute_plan
 from .capabilities import build_capabilities
-from .status import collect_status
+from ..core.derive import WIRELESS, derive
+from .segments import isolation_lock, sync_segments
+from .status import collect_status, parse_iw_link
+from .wifi_scan import parse_scan
 
 LOG = logging.getLogger("manager.guard")
+
+
+def _upgrade(doc: dict) -> dict:
+    """Snapshots stored before a schema change keep their old version until the next apply."""
+    try:
+        return migrate(doc)
+    except ConfigError:
+        return doc
 
 
 class ConfigManager:
@@ -56,6 +67,9 @@ class ConfigManager:
         health_timeout: float = 5.0,
         rollback_retry_interval: float = 5.0,
         rollback_retry_max_interval: float = 30.0,
+        uplink_check_interval: float = 30.0,
+        uplink_down_grace: float = 180.0,
+        segment_interval: float = 5.0,
     ):
         self.store = store
         self.adapter = adapter
@@ -67,6 +81,9 @@ class ConfigManager:
         self.health_timeout = health_timeout
         self.rollback_retry_interval = max(0.01, float(rollback_retry_interval))
         self.rollback_retry_max_interval = max(self.rollback_retry_interval, float(rollback_retry_max_interval))
+        self.uplink_check_interval = uplink_check_interval
+        self.uplink_down_grace = uplink_down_grace
+        self.segment_interval = segment_interval
 
         self.store.ensure_initialized(self.default_doc)
         self._lock = asyncio.Lock()
@@ -79,6 +96,8 @@ class ConfigManager:
             self.apply_state = "failed"
         else:
             self.apply_state = "pending_confirm"
+        self._uplink_task: Optional[asyncio.Task] = None
+        self._segment_task: Optional[asyncio.Task] = None
 
     def _acquire_exclusive(self) -> None:
         if self._lock.locked():
@@ -91,9 +110,104 @@ class ConfigManager:
 
     async def shutdown(self) -> None:
         self._cancel_timer()
+        for task in (self._uplink_task, self._segment_task):
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._uplink_task = self._segment_task = None
+
+    # --- Station uplink watchdog ---
+    #
+    # After a few failed handshakes (wrong password, or an upstream router that is rebooting) NetworkManager
+    # marks the uplink as "missing secrets" and stops autoconnecting until the settings change. Without
+    # this watchdog, a router restart could leave the Pi offline until someone reboots it.
+
+    def uplink_watchdog_step(self, down_since: Optional[float], *, now: float) -> Optional[float]:
+        """One check. Returns when the uplink went down (None while connected or not in station mode)."""
+        if _upgrade(self.store.get_current().document)["active_mode"] != "station":
+            return None
+        if self._lock.locked():
+            return down_since  # an apply, rollback or scan is changing the network right now
+        if parse_iw_link(self.adapter.read_iw_link(WIRELESS))["connected"]:
+            return None
+        if down_since is None:
+            return now
+        if now - down_since < self.uplink_down_grace:
+            return down_since
+        LOG.warning("station uplink down for %ds; asking NetworkManager to reconnect", now - down_since)
+        self.adapter.reconnect_uplink()
+        return now
+
+    def start_uplink_watchdog(self) -> None:
+        if self._uplink_task is not None and not self._uplink_task.done():
+            return
+
+        async def _watch() -> None:
+            down_since: Optional[float] = None
+            while True:
+                await asyncio.sleep(self.uplink_check_interval)
+                try:
+                    down_since = await asyncio.to_thread(
+                        self.uplink_watchdog_step, down_since, now=time.monotonic()
+                    )
+                except Exception:  # never let one failed probe stop the watchdog
+                    LOG.exception("uplink watchdog check failed")
+
+        self._uplink_task = asyncio.create_task(_watch())
+
+    # --- IoT segment watcher ---
+    #
+    # The firewall blocks every Wi-Fi device until the manager has seen which password it used, so the
+    # device list is followed all the time. hostapd events only make it faster; the interval is what
+    # guarantees that a missed event is repaired.
+
+    def segment_step(self) -> None:
+        """One pass: sync the device sets, then check that the Wi-Fi chip still isolates clients."""
+        try:
+            sync_segments(self.adapter)
+        except AdapterError as exc:
+            LOG.warning("could not sync Wi-Fi segments: %s", exc)
+        with isolation_lock:
+            if self._lock.locked():
+                return  # an apply or rollback is changing the same setting right now
+            snapshot = self.store.get_current()
+            pending = self.store.get_state().pending
+            if pending is not None and pending.rollback_attempted:
+                # A failed rollback is being retried: the previous settings are already on disk, although
+                # the store still points at the rejected ones.
+                snapshot = self.store.get_snapshot(pending.previous_snapshot_id)
+            if snapshot is None or not derive(_upgrade(snapshot.document))["iot"]:
+                return
+            if not self.adapter.is_wifi_isolation_enforced():
+                LOG.warning("Wi-Fi client isolation was lost; turning it on again")
+                self.adapter.set_wifi_isolation(True)
+            elif not self.adapter.is_arp_offload_off():
+                # Expected once after every AP start: the driver resets it. Isolation itself is not affected,
+                # but main devices cannot find each other through proxy ARP until it is off.
+                LOG.info("the Wi-Fi driver turned ARP offload on; turning it off again")
+                self.adapter.set_wifi_isolation(True)
+
+    def start_segment_watcher(self) -> None:
+        if self._segment_task is not None and not self._segment_task.done():
+            return
+
+        async def _watch() -> None:
+            while True:
+                try:
+                    await asyncio.to_thread(self.adapter.wait_ap_event, self.segment_interval)
+                    await asyncio.to_thread(self.segment_step)
+                except Exception:  # never let one failed pass stop the watcher
+                    LOG.exception("IoT segment check failed")
+                    await asyncio.sleep(self.segment_interval)
+
+        self._segment_task = asyncio.create_task(_watch())
 
     def _prepare_document(self, current_doc: dict, payload: Any, *, replace: bool) -> dict:
-        candidate = apply_config_input(current_doc, payload, replace=replace)
+        # Upgrade before merging: a new-format patch on an old document could leave a partial section.
+        candidate = apply_config_input(_upgrade(current_doc), payload, replace=replace)
         try:
             migrated = migrate(candidate)
         except ConfigError as exc:
@@ -200,7 +314,7 @@ class ConfigManager:
             stale_applied = {path: "" for path in on_disk}
             rollback_plan = make_plan(prev_doc, stale_applied, None, force_enable=True)
         else:
-            rollback_plan = make_plan(prev_doc, current.file_hashes, current.document)
+            rollback_plan = make_plan(prev_doc, current.file_hashes, _upgrade(current.document))
         try:
             restored_hashes = await asyncio.to_thread(
                 execute_plan,
@@ -245,11 +359,12 @@ class ConfigManager:
     def get_config(self) -> Dict[str, Any]:
         current = self.store.get_current()
         state = self.store.get_state()
-        using_default = is_using_default_passphrase(current.document, self.default_doc)
-        default_profiles = default_passphrase_profiles(current.document, self.default_doc)
+        document = _upgrade(current.document)
+        using_default = is_using_default_passphrase(document, self.default_doc)
+        default_profiles = default_passphrase_profiles(document, self.default_doc)
         return {
             "version": current.id,
-            "config": mask_secrets(current.document),
+            "config": mask_secrets(document),
             "setup_completed": state.setup_completed,
             "using_default_passphrase": using_default,
             "default_passphrase_profiles": default_profiles,
@@ -268,7 +383,7 @@ class ConfigManager:
                 "risky": [],
                 "waits_for_dfs": False,
             }
-        prev_doc = current.document if current.file_hashes else None
+        prev_doc = _upgrade(current.document) if current.file_hashes else None
         plan = make_plan(migrated, current.file_hashes, prev_doc)
         return {
             "valid": True,
@@ -294,7 +409,7 @@ class ConfigManager:
             "is_lkg": snap.id == state.lkg_snapshot_id,
             "actor": snap.actor,
             "reason": snap.reason,
-            "config": mask_secrets(snap.document),
+            "config": mask_secrets(_upgrade(snap.document)),
         }
 
     def list_audit(self, *, limit: int = 50) -> Dict[str, Any]:
@@ -302,20 +417,28 @@ class ConfigManager:
 
     def get_capabilities(self, *, country: Optional[str] = None) -> Dict[str, Any]:
         current = self.store.get_current()
-        target_country = country or str((current.document.get("shared") or {}).get("country", "UA"))
+        target_country = country or str((_upgrade(current.document).get("shared") or {}).get("country", "UA"))
         return build_capabilities(self.adapter.read_capabilities(), target_country)
 
     def get_status(self) -> Dict[str, Any]:
         current = self.store.get_current()
         state = self.store.get_state()
         return collect_status(
-            current=current,
+            current=dataclasses.replace(current, document=_upgrade(current.document)),
             default_doc=self.default_doc,
             setup_completed=state.setup_completed,
             apply_state=self.apply_state,
             pending=state.pending,
             adapter=self.adapter,
         )
+
+    async def scan_wifi(self) -> Dict[str, Any]:
+        """Nearby Wi-Fi networks for the station uplink picker. Exclusive: it touches the radio."""
+        self._acquire_exclusive()
+        async with self._lock:
+            station_mode = _upgrade(self.store.get_current().document)["active_mode"] == "station"
+            raw = await asyncio.to_thread(self.adapter.scan_wifi_raw, temporary_interface=not station_mode)
+            return {"networks": parse_scan(raw)}
 
     # --- Mutating methods (serialized via lock) ---
 
@@ -344,14 +467,15 @@ class ConfigManager:
                 raise
 
             self.apply_state = "rendering"
-            prev_doc = current.document if current.file_hashes else None
+            current_doc = _upgrade(current.document)
+            prev_doc = current_doc if current.file_hashes else None
             plan = make_plan(migrated, current.file_hashes, prev_doc)
 
             if plan.empty:
                 if complete_setup and not state.setup_completed:
                     self.store.set_setup_completed(True)
                 # Even if active files didn't change, an inactive profile might have changed!
-                if migrated != current.document:
+                if migrated != current_doc:
                     snap = self.store.record_committed(
                         migrated,
                         current.file_hashes,
@@ -395,7 +519,7 @@ class ConfigManager:
                     migrated,
                     plan,
                     self.adapter,
-                    previous_doc=current.document if current.file_hashes else None,
+                    previous_doc=prev_doc,
                     dfs_startup_timeout=self.dfs_startup_timeout,
                     dfs_poll_interval=self.dfs_poll_interval,
                     health_timeout=self.health_timeout,
@@ -552,7 +676,7 @@ class ConfigManager:
             self._confirm_deadline = None
             current = self.store.get_current()
             self.apply_state = "applying"
-            plan = make_plan(self.default_doc, current.file_hashes, current.document if current.file_hashes else None)
+            plan = make_plan(self.default_doc, current.file_hashes, _upgrade(current.document) if current.file_hashes else None)
             try:
                 new_hashes = await asyncio.to_thread(
                     execute_plan,

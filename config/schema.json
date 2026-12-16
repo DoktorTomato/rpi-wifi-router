@@ -6,7 +6,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "active_mode", "shared", "profiles"],
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
     "active_mode": { "enum": ["router", "bridge", "station"] },
     "shared": {
       "type": "object",
@@ -25,7 +25,7 @@
       "properties": {
         "router": { "$ref": "#/definitions/router" },
         "bridge": { "$ref": "#/definitions/bridge" },
-        "station": { "type": "object", "additionalProperties": false }
+        "station": { "$ref": "#/definitions/station" }
       }
     }
   },
@@ -46,67 +46,82 @@
         "security": { "enum": ["wpa2-psk"] }
       }
     },
+    "wan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method"],
+      "properties": {
+        "method": { "enum": ["dhcp", "static"] },
+        "address": { "$ref": "#/definitions/ipv4" },
+        "prefix": { "$ref": "#/definitions/prefix" },
+        "gateway": { "$ref": "#/definitions/ipv4" }
+      },
+      "if": { "properties": { "method": { "const": "static" } } },
+      "then": { "required": ["address", "prefix", "gateway"] }
+    },
+    "lan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "prefix", "dhcp", "dns"],
+      "properties": {
+        "address": { "$ref": "#/definitions/ipv4" },
+        "prefix": { "$ref": "#/definitions/prefix" },
+        "dhcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "range_start", "range_end", "lease_time", "reservations"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "range_start": { "$ref": "#/definitions/ipv4" },
+            "range_end": { "$ref": "#/definitions/ipv4" },
+            "lease_time": { "type": "string", "pattern": "^[1-9][0-9]{0,3}[smhd]$" },
+            "reservations": {
+              "type": "array",
+              "maxItems": 128,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["mac", "ip"],
+                "properties": {
+                  "mac": { "type": "string", "pattern": "^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$" },
+                  "ip": { "$ref": "#/definitions/ipv4" },
+                  "hostname": { "$ref": "#/definitions/hostname" }
+                }
+              }
+            }
+          }
+        },
+        "dns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cache_size", "upstreams"],
+          "properties": {
+            "cache_size": { "type": "integer", "minimum": 0, "maximum": 10000 },
+            "upstreams": { "type": "array", "maxItems": 4, "items": { "$ref": "#/definitions/ipv4" } }
+          }
+        }
+      }
+    },
+    "uplink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ssid", "security", "hidden"],
+      "properties": {
+        "ssid": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "security": { "enum": ["wpa2-psk", "wpa3-sae", "open"] },
+        "passphrase": { "type": "string", "minLength": 8, "maxLength": 63, "pattern": "^[\\u0020-\\u007e]+$" },
+        "hidden": { "type": "boolean" }
+      },
+      "if": { "properties": { "security": { "not": { "const": "open" } } } },
+      "then": { "required": ["passphrase"] }
+    },
     "router": {
       "type": "object",
       "additionalProperties": false,
       "required": ["wan", "lan", "wifi", "nat", "port_forwards", "wan_ssh", "iot"],
       "properties": {
-        "wan": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["method"],
-          "properties": {
-            "method": { "enum": ["dhcp", "static"] },
-            "address": { "$ref": "#/definitions/ipv4" },
-            "prefix": { "$ref": "#/definitions/prefix" },
-            "gateway": { "$ref": "#/definitions/ipv4" }
-          },
-          "if": { "properties": { "method": { "const": "static" } } },
-          "then": { "required": ["address", "prefix", "gateway"] }
-        },
-        "lan": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["address", "prefix", "dhcp", "dns"],
-          "properties": {
-            "address": { "$ref": "#/definitions/ipv4" },
-            "prefix": { "$ref": "#/definitions/prefix" },
-            "dhcp": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["enabled", "range_start", "range_end", "lease_time", "reservations"],
-              "properties": {
-                "enabled": { "type": "boolean" },
-                "range_start": { "$ref": "#/definitions/ipv4" },
-                "range_end": { "$ref": "#/definitions/ipv4" },
-                "lease_time": { "type": "string", "pattern": "^[1-9][0-9]{0,3}[smhd]$" },
-                "reservations": {
-                  "type": "array",
-                  "maxItems": 128,
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["mac", "ip"],
-                    "properties": {
-                      "mac": { "type": "string", "pattern": "^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$" },
-                      "ip": { "$ref": "#/definitions/ipv4" },
-                      "hostname": { "$ref": "#/definitions/hostname" }
-                    }
-                  }
-                }
-              }
-            },
-            "dns": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["cache_size", "upstreams"],
-              "properties": {
-                "cache_size": { "type": "integer", "minimum": 0, "maximum": 10000 },
-                "upstreams": { "type": "array", "maxItems": 4, "items": { "$ref": "#/definitions/ipv4" } }
-              }
-            }
-          }
-        },
+        "wan": { "$ref": "#/definitions/wan" },
+        "lan": { "$ref": "#/definitions/lan" },
         "wifi": { "$ref": "#/definitions/wifi" },
         "nat": {
           "type": "object",
@@ -135,7 +150,17 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["enabled"],
-          "properties": { "enabled": { "const": false } }
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "passphrase": { "type": "string", "minLength": 8, "maxLength": 63, "pattern": "^[\\u0020-\\u007e]+$" },
+            "address": { "$ref": "#/definitions/ipv4" },
+            "prefix": { "$ref": "#/definitions/prefix" },
+            "range_start": { "$ref": "#/definitions/ipv4" },
+            "range_end": { "$ref": "#/definitions/ipv4" },
+            "lease_time": { "type": "string", "pattern": "^[1-9][0-9]{0,3}[smhd]$" }
+          },
+          "if": { "properties": { "enabled": { "const": true } } },
+          "then": { "required": ["passphrase", "address", "prefix", "range_start", "range_end"] }
         }
       }
     },
@@ -159,6 +184,17 @@
           "then": { "required": ["address", "prefix"] }
         },
         "wifi": { "$ref": "#/definitions/wifi" }
+      }
+    },
+    "station": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uplink", "wan", "lan", "wan_ssh"],
+      "properties": {
+        "uplink": { "$ref": "#/definitions/uplink" },
+        "wan": { "$ref": "#/definitions/wan" },
+        "lan": { "$ref": "#/definitions/lan" },
+        "wan_ssh": { "type": "boolean" }
       }
     }
   }

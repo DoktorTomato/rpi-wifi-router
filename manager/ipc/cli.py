@@ -90,6 +90,8 @@ async def _cmd_serve(args: argparse.Namespace, paths: Paths) -> int:
             socket_group=args.socket_group or None,
         )
         await server.start()
+        manager.start_uplink_watchdog()
+        manager.start_segment_watcher()
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (getattr(signal, "SIGINT", None), getattr(signal, "SIGTERM", None)):

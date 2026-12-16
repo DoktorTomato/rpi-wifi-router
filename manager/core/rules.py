@@ -57,11 +57,14 @@ class Checker:
         if gateway is not None and settings["gateway"] == settings["address"]:
             self.add(path + ".gateway", "must differ from the interface address")
 
+    def ssid_length(self, ssid: str, path: str) -> None:
+        if len(ssid.encode("utf-8")) > 32:
+            self.add(path, "must be at most 32 bytes in UTF-8")
+
     def wifi(self, wifi: dict, country: str, path: str) -> None:
         if not self.caps.ap:
             self.add(path, "this hardware cannot run an access point")
-        if len(wifi["ssid"].encode("utf-8")) > 32:
-            self.add(path + ".ssid", "must be at most 32 bytes in UTF-8")
+        self.ssid_length(wifi["ssid"], path + ".ssid")
         if country not in REGDB:
             self.add("shared.country", "no channel table for this country (supported: %s)" % ", ".join(REGDB))
             return
@@ -72,8 +75,8 @@ class Checker:
         elif channels[channel] and not self.caps.dfs:
             self.add(path + ".channel", "needs radar detection (DFS), which is not enabled for this hardware")
 
-    def router(self, profile: dict, country: str) -> None:
-        base = "profiles.router"
+    def routed(self, profile: dict, base: str) -> Optional[IPv4Network]:
+        """WAN, LAN, DNS and DHCP checks shared by router and station; returns the LAN subnet."""
         lan = profile["lan"]
         lan_net = self.interface(lan, base + ".lan")
 
@@ -93,21 +96,57 @@ class Checker:
 
         if lan_net:
             self.dhcp(lan, lan_net, base + ".lan.dhcp")
+        return lan_net
+
+    def router(self, profile: dict, country: str) -> None:
+        base = "profiles.router"
+        lan_net = self.routed(profile, base)
+        if lan_net:
             self.port_forwards(profile, lan_net, base + ".port_forwards")
         self.wifi(profile["wifi"], country, base + ".wifi")
+        self.iot(profile, lan_net, base + ".iot")
+
+    def iot(self, profile: dict, lan_net: Optional[IPv4Network], base: str) -> None:
+        iot = profile["iot"]
+        if not iot["enabled"]:
+            return
+        if iot["passphrase"] == profile["wifi"]["passphrase"]:
+            self.add(base + ".passphrase", "must differ from the main Wi-Fi passphrase")
+        network = self.interface(iot, base)
+        if network is None:
+            return
+        if lan_net and network.overlaps(lan_net):
+            self.add(base + ".address", "IoT subnet %s overlaps the LAN subnet %s" % (network, lan_net))
+        wan = profile["wan"]
+        if wan["method"] == "static":
+            try:
+                wan_net = IPv4Network((wan["address"], wan["prefix"]), strict=False)
+            except ValueError:
+                wan_net = None  # already reported by routed()
+            if wan_net and network.overlaps(wan_net):
+                self.add(base + ".address", "IoT subnet %s overlaps the WAN subnet %s" % (network, wan_net))
+        self.address_range(iot, IPv4Address(iot["address"]), network, base)
+
+    def station(self, profile: dict) -> None:
+        base = "profiles.station"
+        self.routed(profile, base)
+        self.ssid_length(profile["uplink"]["ssid"], base + ".uplink.ssid")
+
+    def address_range(self, settings: dict, own: IPv4Address, network: IPv4Network, path: str) -> None:
+        start = self.host(settings["range_start"], network, path + ".range_start")
+        end = self.host(settings["range_end"], network, path + ".range_end")
+        if start and end:
+            if start > end:
+                self.add(path + ".range_start", "must not be after range_end")
+            elif start <= own <= end:
+                self.add(path + ".range_start", "range must not include the router address %s" % own)
 
     def dhcp(self, lan: dict, network: IPv4Network, path: str) -> None:
         dhcp = lan["dhcp"]
         if not dhcp["enabled"]:
             return
         own = IPv4Address(lan["address"])
-        start = self.host(dhcp["range_start"], network, path + ".range_start")
-        end = self.host(dhcp["range_end"], network, path + ".range_end")
-        if start and end:
-            if start > end:
-                self.add(path + ".range_start", "must not be after range_end")
-            elif start <= own <= end:
-                self.add(path + ".range_start", "range must not include the router address %s" % own)
+        self.address_range(dhcp, own, network, path)
 
         macs, ips = set(), set()
         for i, reservation in enumerate(dhcp["reservations"]):
@@ -167,6 +206,8 @@ def check_rules(doc: dict, caps: Capabilities) -> List[Problem]:
         checker.router(doc["profiles"]["router"], country)
     elif mode == "bridge":
         checker.bridge(doc["profiles"]["bridge"], country)
+    elif mode == "station":
+        checker.station(doc["profiles"]["station"])
     else:
         checker.add("active_mode", "%s mode is not supported yet" % mode)
     return checker.problems

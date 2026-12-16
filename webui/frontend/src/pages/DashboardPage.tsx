@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import {
   Activity,
+  AlertTriangle,
   ArrowDownUp,
   Globe,
   Laptop,
@@ -89,6 +90,13 @@ export function DashboardPage() {
         </div>
       )}
 
+      {status.warnings?.map((w) => (
+        <div key={w} className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <span>{w}</span>
+        </div>
+      ))}
+
       {/* KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -109,6 +117,27 @@ export function DashboardPage() {
           </p>
         </div>
 
+        {status.mode === "station" ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Upstream Wi-Fi</span>
+            <Wifi className="h-4 w-4 text-emerald-600" />
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <span className="truncate text-base font-bold text-slate-900">
+              {status.uplink?.ssid || "—"}
+            </span>
+            <StatusPill tone={status.uplink?.connected ? "green" : "amber"}>
+              {status.uplink?.connected ? "Connected" : "Not connected"}
+            </StatusPill>
+          </div>
+          <p className="mt-1.5 text-xs text-slate-500">
+            {status.uplink?.frequency_mhz ? `${status.uplink.frequency_mhz >= 5000 ? "5" : "2.4"} GHz` : "—"}
+            {" · "}
+            {status.uplink?.signal_dbm != null ? `${status.uplink.signal_dbm} dBm` : "no signal"}
+          </p>
+        </div>
+        ) : (
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Wi-Fi AP</span>
@@ -127,6 +156,7 @@ export function DashboardPage() {
             {status.wifi.dfs ? " (DFS)" : ""}
           </p>
         </div>
+        )}
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
           <div className="flex items-center justify-between">
@@ -135,7 +165,9 @@ export function DashboardPage() {
           </div>
           <p className="mt-2 text-2xl font-bold text-slate-900">{status.clients.length}</p>
           <p className="mt-1 text-xs text-slate-500">
-            {status.wifi.stations.length} Wi-Fi · {status.dhcp_leases.length} DHCP leases
+            {status.mode === "station"
+              ? `Ethernet · ${status.dhcp_leases.length} DHCP leases`
+              : `${status.wifi.stations.length} Wi-Fi · ${status.dhcp_leases.length} DHCP leases`}
           </p>
         </div>
 
@@ -241,7 +273,10 @@ export function DashboardPage() {
                       return (
                         <tr key={client.mac} className="hover:bg-slate-50/70">
                           <td className="py-3 pr-4">
-                            <p className="font-medium text-slate-900">{client.hostname || "Unknown device"}</p>
+                            <div className="flex items-center gap-2">
+                              <p className="font-medium text-slate-900">{client.hostname || "Unknown device"}</p>
+                              {client.segment === "iot" && <StatusPill tone="blue">IoT</StatusPill>}
+                            </div>
                             <p className="font-mono text-xs text-slate-500">{client.mac}</p>
                           </td>
                           <td className="py-3 pr-4 font-mono text-xs text-slate-700">{client.ip || "—"}</td>

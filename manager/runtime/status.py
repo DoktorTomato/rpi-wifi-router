@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import json
 import re
+from ipaddress import IPv4Interface, IPv4Network
 from typing import Any, Callable, Dict, List, Optional
 
 from ..adapters.base import SystemAdapter
 from ..core.channels import regulatory_channels
-from ..core.derive import BRIDGE, ETHERNET, WIRELESS
+from ..core.derive import BRIDGE, ETHERNET, WIRELESS, derive
+from .boot import IOT_DISABLED_REASON
 from ..storage.secrets import is_using_default_passphrase
 from ..storage.store import PendingConfirm, Snapshot
 
@@ -83,7 +85,7 @@ def parse_wan_status(raw_route_json: str, interfaces: List[Dict[str, Any]], mode
             break
 
     by_name = {iface["name"]: iface for iface in interfaces}
-    expected_if = BRIDGE if mode == "bridge" else ETHERNET
+    expected_if = {"bridge": BRIDGE, "station": WIRELESS}.get(mode, ETHERNET)
     wan_if = str(default_route.get("dev")) if (default_route and default_route.get("dev")) else expected_if
     iface = by_name.get(wan_if)
     first_ip = iface["ipv4"][0] if (iface and iface["ipv4"]) else None
@@ -117,6 +119,42 @@ def parse_iw_info(raw_text: str) -> Dict[str, Any]:
         info["frequency_mhz"] = freq
         info["band"] = "5" if freq >= 5000 else "2.4"
     return info
+
+
+def parse_iw_link(raw_text: str) -> Dict[str, Any]:
+    """Parse `iw dev <if> link` output of a Wi-Fi client (station mode uplink)."""
+    header = re.search(r"^Connected to ([0-9a-fA-F:]{17})", raw_text or "", re.M)
+    if not header:
+        return {"connected": False}
+    info: Dict[str, Any] = {"connected": True, "bssid": header.group(1).lower()}
+    ssid = re.search(r"^\s*SSID:\s*(.+)$", raw_text, re.M)
+    freq = re.search(r"^\s*freq:\s*(\d+)", raw_text, re.M)
+    signal = re.search(r"^\s*signal:\s*(-?\d+)\s*dBm", raw_text, re.M)
+    info["ssid"] = ssid.group(1).strip() if ssid else None
+    info["frequency_mhz"] = int(freq.group(1)) if freq else None
+    info["signal_dbm"] = int(signal.group(1)) if signal else None
+    return info
+
+
+def overlap_warnings(
+    interfaces: List[Dict[str, Any]], lan: Dict[str, Any], wan_interface: str, label: str = "LAN"
+) -> List[str]:
+    """The upstream subnet is only known after DHCP, so an overlap with a local subnet is reported here."""
+    lan_net = IPv4Network("%s/%s" % (lan.get("address"), lan.get("prefix")), strict=False)
+    warnings = []
+    for iface in interfaces:
+        if iface["name"] != wan_interface:
+            continue
+        for cidr in iface["ipv4"]:
+            try:
+                net = IPv4Interface(cidr).network
+            except ValueError:
+                continue
+            if net.overlaps(lan_net):
+                warnings.append(
+                    "Upstream network %s overlaps the %s %s; change the %s subnet" % (net, label, lan_net, label)
+                )
+    return warnings
 
 
 def parse_iw_stations(raw_text: str) -> List[Dict[str, Any]]:
@@ -241,9 +279,11 @@ def collect_status(
     interfaces = parse_ip_addr(adapter.read_ip_addr_json(), adapter.read_link_speed)
     wan = parse_wan_status(adapter.read_ip_route_json(), interfaces, mode)
 
-    iw_info = parse_iw_info(adapter.read_iw_info(WIRELESS))
-    stations = parse_iw_stations(adapter.read_iw_stations(WIRELESS))
-    leases = parse_dnsmasq_leases(adapter.read_dnsmasq_leases()) if mode == "router" else []
+    station_mode = mode == "station"
+    iw_info = {} if station_mode else parse_iw_info(adapter.read_iw_info(WIRELESS))
+    # On a Wi-Fi client, `iw station dump` lists the upstream access point, not our clients.
+    stations = [] if station_mode else parse_iw_stations(adapter.read_iw_stations(WIRELESS))
+    leases = parse_dnsmasq_leases(adapter.read_dnsmasq_leases()) if mode in ("router", "station") else []
     clients = merge_clients(stations, leases)
     services = {unit: adapter.read_service_state(unit) for unit in MONITORED_SERVICES}
 
@@ -257,6 +297,22 @@ def collect_status(
     wifi_state = "up" if (services.get("hostapd") == "active" and (not wlan_iface or wlan_iface["state"] == "up")) else "down"
 
     using_default = is_using_default_passphrase(doc, default_doc)
+    uplink = parse_iw_link(adapter.read_iw_link(WIRELESS)) if station_mode else None
+    warnings: List[str] = []
+    if station_mode and isinstance(profile, dict) and isinstance(profile.get("lan"), dict):
+        warnings = overlap_warnings(interfaces, profile["lan"], WIRELESS)
+
+    iot = derive(doc)["iot"]
+    segments = adapter.read_segments() if iot else None
+    enforced = segments is not None and adapter.is_wifi_isolation_enforced()
+    for client in clients:
+        client["segment"] = None if segments is None else segments.of(client["mac"])
+    if current.reason == IOT_DISABLED_REASON:
+        warnings.append("IoT isolation was turned off: %s" % IOT_DISABLED_REASON)
+    if iot:
+        if not enforced:
+            warnings.append("IoT isolation is enabled but not active")
+        warnings += overlap_warnings(interfaces, iot, ETHERNET, "IoT network")
 
     return {
         "mode": mode,
@@ -278,6 +334,9 @@ def collect_status(
             "state": wifi_state,
             "stations": stations,
         },
+        "uplink": uplink,
+        "iot": {"enabled": iot is not None, "enforced": enforced},
+        "warnings": warnings,
         "dhcp_leases": leases,
         "clients": clients,
         "services": services,

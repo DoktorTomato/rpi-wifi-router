@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
-  Cpu,
   Eye,
   EyeOff,
   Lock,
@@ -21,13 +20,19 @@ import type {
   PortForward,
   RouterProfile,
 } from "../api/types";
+import { IotSettings, iotPatch, iotProblems } from "../components/IotSettings";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
+import { StationSettings } from "../components/StationSettings";
 import { Field, SectionCard, StatusPill, ValidationSummary, inputClass } from "../components/ui";
 import { useStatus } from "../context/StatusContext";
 import { useApplyWorkflow } from "../hooks/useApplyWorkflow";
 import { problemFor } from "../utils/format";
 
 const DEFAULT_WIFI_PSK = "rpi-router-setup";
+
+type Mode = "router" | "bridge" | "station";
+
+const MODE_NAMES: Record<Mode, string> = { router: "Router", bridge: "Bridge", station: "Station" };
 
 function cleanIpList(raw: string): string[] {
   return raw
@@ -42,11 +47,12 @@ export function NetworkPage() {
 
   const [cfgData, setCfgData] = useState<ConfigGetResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [editTab, setEditTab] = useState<"router" | "bridge">("router");
+  const [editTab, setEditTab] = useState<Mode>("router");
 
   // Router profile draft
   const [routerDraft, setRouterDraft] = useState<RouterProfile | null>(null);
   const [routerDnsText, setRouterDnsText] = useState("");
+  const [iotPassphrase, setIotPassphrase] = useState("");
 
   // Bridge profile draft
   const [bridgeDraft, setBridgeDraft] = useState<BridgeProfile | null>(null);
@@ -59,17 +65,18 @@ export function NetworkPage() {
   const [showSwitchPsk, setShowSwitchPsk] = useState(false);
   const [switchPskError, setSwitchPskError] = useState<string | null>(null);
 
-  const hydrate = (data: ConfigGetResponse, keepTab?: "router" | "bridge") => {
+  const hydrate = (data: ConfigGetResponse, keepTab?: Mode) => {
     const r = structuredClone(data.config.profiles.router);
     const b = structuredClone(data.config.profiles.bridge);
     setRouterDraft(r);
     setRouterDnsText(r.lan.dns.upstreams.join(", "));
+    setIotPassphrase("");
     setBridgeDraft(b);
     setBridgeDnsText((b.management.dns ?? []).join(", "));
-    setEditTab(keepTab ?? (data.config.active_mode === "bridge" ? "bridge" : "router"));
+    setEditTab(keepTab ?? data.config.active_mode);
   };
 
-  const loadConfig = async (keepTab?: "router" | "bridge") => {
+  const loadConfig = async (keepTab?: Mode) => {
     setLoading(true);
     try {
       const data = await api.getConfig();
@@ -88,22 +95,21 @@ export function NetworkPage() {
     return <div className="p-6 text-sm text-slate-500">Loading network configuration...</div>;
   }
 
-  const activeMode = cfgData.config.active_mode;
+  // Live status first: a rollback from the confirm banner (or the timer) changes the mode without
+  // this page reloading its config.
+  const activeMode = status?.mode ?? cfgData.config.active_mode;
   const confirmTimeout = cfgData.config.shared.confirm_timeout;
   const hostname = cfgData.config.shared.hostname;
 
-  const submitModeSwitch = async (
-    targetMode: "router" | "bridge",
-    wifiOverride?: { ssid: string; passphrase: string },
-  ) => {
+  const submitModeSwitch = async (targetMode: Mode, wifiOverride?: { ssid: string; passphrase: string }) => {
     const targetLanIp = cfgData.config.profiles.router.lan.address;
+    const stationLanIp = cfgData.config.profiles.station.lan.address;
     const targetBridge = cfgData.config.profiles.bridge.management;
     const bridgeUrl =
       targetBridge.method === "static" && targetBridge.address
         ? `http://${targetBridge.address}`
         : `http://${hostname}.local`;
 
-    const targetSsid = wifiOverride?.ssid ?? cfgData.config.profiles[targetMode].wifi.ssid;
     const patch: Record<string, unknown> = { active_mode: targetMode };
     if (wifiOverride) {
       patch.profiles = {
@@ -116,32 +122,50 @@ export function NetworkPage() {
       };
     }
 
+    let reconnectPreview: string[];
+    let newUrl: string;
+    if (targetMode === "station") {
+      newUrl = `http://${stationLanIp}`;
+      reconnectPreview = [
+        "Unplug the internet cable from the Pi's Ethernet port and plug in your computer instead.",
+        `Open ${newUrl} and click Confirm & Keep within ${confirmTimeout} seconds, or the Pi switches back automatically.`,
+      ];
+    } else {
+      const targetSsid = wifiOverride?.ssid ?? cfgData.config.profiles[targetMode].wifi.ssid;
+      const joinWifi = `Connect to Wi-Fi "${targetSsid}"${wifiOverride ? " using your new passphrase" : ""}`;
+      if (targetMode === "bridge") {
+        newUrl = bridgeUrl;
+        reconnectPreview = [
+          `${joinWifi} or the upstream Ethernet network.`,
+          `Open ${bridgeUrl} (your router will get its management IP from ${
+            targetBridge.method === "static" ? "its static bridge address" : "upstream DHCP"
+          }).`,
+          "Click Confirm & Keep in the amber banner to finalize Bridge mode.",
+        ];
+      } else {
+        newUrl = `http://${targetLanIp}`;
+        reconnectPreview = [`${joinWifi}.`, `Open ${newUrl} and click Confirm & Keep to finalize Router mode.`];
+      }
+    }
+
     await workflow.submitPatch(patch, {
       confirmTimeout,
       reason: `Switched operation mode to ${targetMode}`,
-      reconnectTitle: `Switching to ${targetMode === "router" ? "Router" : "Bridge"} Mode`,
-      reconnectPreview:
-        targetMode === "bridge"
-          ? [
-              `Connect to Wi-Fi "${targetSsid}"${wifiOverride ? " using your new passphrase" : ""} or the upstream Ethernet network.`,
-              `Open ${bridgeUrl} (your router will get its management IP from ${
-                targetBridge.method === "static" ? "its static bridge address" : "upstream DHCP"
-              }).`,
-              "Click Confirm & Keep in the amber banner to finalize Bridge mode.",
-            ]
-          : [
-              `Connect to Wi-Fi "${targetSsid}"${wifiOverride ? " using your new passphrase" : ""}.`,
-              `Open http://${targetLanIp} and click Confirm & Keep to finalize Router mode.`,
-            ],
-      newUrl: targetMode === "bridge" ? bridgeUrl : `http://${targetLanIp}`,
+      reconnectTitle: `Switching to ${MODE_NAMES[targetMode]} Mode`,
+      reconnectPreview,
+      newUrl,
       onSuccess: async () => {
         await loadConfig(targetMode);
       },
     });
   };
 
-  const handleModeActivate = async (targetMode: "router" | "bridge") => {
+  const handleModeActivate = async (targetMode: Mode) => {
     if (targetMode === activeMode) return;
+    if (targetMode === "station") {
+      await submitModeSwitch(targetMode); // no access point, so no AP passphrase to replace
+      return;
+    }
     const targetUsesDefaultPsk = cfgData.default_passphrase_profiles?.[targetMode] ?? false;
     if (targetUsesDefaultPsk) {
       const targetWifi = cfgData.config.profiles[targetMode].wifi;
@@ -179,6 +203,11 @@ export function NetworkPage() {
 
   const handleSaveRouter = async (e: React.FormEvent) => {
     e.preventDefault();
+    const missing = iotProblems(routerDraft.iot, iotPassphrase);
+    if (missing.length > 0) {
+      workflow.setProblems(missing);
+      return;
+    }
     const wanPatch: Record<string, unknown> =
       routerDraft.wan.method === "dhcp"
         ? { method: "dhcp", address: null, prefix: null, gateway: null }
@@ -236,6 +265,7 @@ export function NetworkPage() {
           nat: { enabled: routerDraft.nat.enabled },
           port_forwards: portForwards,
           wan_ssh: routerDraft.wan_ssh,
+          iot: iotPatch(routerDraft.iot, iotPassphrase),
         },
       },
     };
@@ -251,6 +281,9 @@ export function NetworkPage() {
         ...(lanChanged
           ? [`Reconnect to the router at its new LAN IP: http://${routerDraft.lan.address.trim()}`]
           : ["Wait for network interfaces to reload and refresh your connection."]),
+        ...(routerDraft.iot.enabled
+          ? ["If the Wi-Fi drops, rejoin with the main password. Devices on the IoT password cannot open this page."]
+          : []),
         "Click Confirm & Keep in the amber banner before the timer expires.",
       ],
       newUrl,
@@ -305,14 +338,13 @@ export function NetworkPage() {
   };
 
   const stationCap = capabilities?.modes.station;
-  const iotCap = capabilities?.features.iot;
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">Network &amp; Operation Mode</h1>
         <p className="mt-0.5 text-sm text-slate-500">
-          Switch between Router and Bridge modes, and configure WAN, LAN, DHCP, DNS, NAT, and Port Forwarding.
+          Switch between Router, Bridge and Station modes, and configure WAN, LAN, DHCP, DNS, NAT, and Port Forwarding.
         </p>
       </div>
 
@@ -341,8 +373,8 @@ export function NetworkPage() {
               title: "Station (Wi-Fi Client)",
               desc: "Connects wlan0 to upstream Wi-Fi and routes Ethernet clients.",
               icon: Radio,
-              supported: stationCap?.supported ?? false,
-              reason: stationCap?.reason ?? "Station mode is not implemented yet",
+              supported: stationCap?.supported ?? true,
+              reason: stationCap?.reason ?? null,
             },
           ] as const
         ).map((m) => {
@@ -380,14 +412,14 @@ export function NetworkPage() {
               <div className="mt-4">
                 {isActive ? (
                   <span className="text-xs font-semibold text-indigo-700">Currently running</span>
-                ) : m.supported && (m.key === "router" || m.key === "bridge") ? (
+                ) : m.supported ? (
                   <button
                     type="button"
                     disabled={workflow.validating || workflow.applying || Boolean(status?.pending_confirm)}
                     onClick={() => void handleModeActivate(m.key)}
                     className="w-full rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-50"
                   >
-                    Switch to {m.key === "router" ? "Router" : "Bridge"} Mode
+                    Switch to {MODE_NAMES[m.key]} Mode
                   </button>
                 ) : (
                   <button
@@ -407,7 +439,7 @@ export function NetworkPage() {
       {/* Profile Editor Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
         <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-2xs">
-          {(["router", "bridge"] as const).map((tab) => (
+          {(["router", "bridge", "station"] as const).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -432,7 +464,33 @@ export function NetworkPage() {
 
       <ValidationSummary problems={workflow.problems} />
 
-      {editTab === "router" ? (
+      {editTab === "station" ? (
+        <StationSettings
+          profile={cfgData.config.profiles.station}
+          isActive={activeMode === "station"}
+          busy={workflow.validating || workflow.applying || Boolean(status?.pending_confirm)}
+          problems={workflow.problems}
+          onSubmit={async (patch, reason) => {
+            const lanIp = (patch.profiles as { station: { lan: { address: string } } }).station.lan.address;
+            const lanChanged = lanIp !== cfgData.config.profiles.station.lan.address;
+            await workflow.submitPatch(patch, {
+              confirmTimeout,
+              reason,
+              reconnectTitle: "Applying Station Settings",
+              reconnectPreview: [
+                lanChanged
+                  ? `Reconnect to the Pi at its new Ethernet IP: http://${lanIp}`
+                  : "Wait for the Ethernet network to reload and refresh your connection.",
+                "Click Confirm & Keep in the amber banner before the timer expires.",
+              ],
+              newUrl: lanChanged ? `http://${lanIp}` : undefined,
+              onSuccess: async () => {
+                await loadConfig("station");
+              },
+            });
+          }}
+        />
+      ) : editTab === "router" ? (
         <form onSubmit={handleSaveRouter} className="space-y-6">
           {/* WAN */}
           <SectionCard
@@ -1041,17 +1099,16 @@ export function NetworkPage() {
             </div>
           </SectionCard>
 
-          {/* IoT Isolation Placeholder */}
-          <SectionCard
-            title="IoT Network Isolation"
-            description="Dedicated isolated segment for IoT devices (internet-only access)."
-            badge={<StatusPill tone="slate">Coming Soon</StatusPill>}
-          >
-            <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600">
-              <Cpu className="h-4 w-4 shrink-0 text-slate-400" />
-              <span>{iotCap?.reason || "IoT isolation mechanism is not enabled yet."}</span>
-            </div>
-          </SectionCard>
+          <IotSettings
+            iot={routerDraft.iot}
+            onChange={(iot) => setRouterDraft({ ...routerDraft, iot })}
+            passphrase={iotPassphrase}
+            onPassphraseChange={setIotPassphrase}
+            problems={workflow.problems}
+            capability={capabilities?.features.iot}
+            live={status?.iot}
+            band={cfgData.config.profiles.router.wifi.band}
+          />
 
           <div className="flex items-center justify-end gap-3">
             <button

@@ -51,6 +51,22 @@ def _make_client(server: RpcServer, use_unix: bool) -> ManagerClient:
     return ManagerClient(tcp=server.bound_tcp)
 
 
+def test_wifi_scan_rpc(tmp_path):
+    store, fake, _, server, use_unix = _start_server_env(tmp_path)
+    fake.wifi_scan_output = "Home:6:80:WPA2\n"
+    try:
+        async def scenario():
+            async with server:
+                async with _make_client(server, use_unix) as client:
+                    return await client.scan_wifi()
+
+        result = asyncio.run(scenario())
+        assert result["networks"][0]["ssid"] == "Home"
+        assert ("wifi", "scan", "True") in fake.actions
+    finally:
+        store.close()
+
+
 def test_full_rpc_lifecycle_end_to_end(tmp_path):
     store, fake, _, server, use_unix = _start_server_env(tmp_path)
     try:
@@ -65,12 +81,12 @@ def test_full_rpc_lifecycle_end_to_end(tmp_path):
                     assert "passphrase" not in cfg["config"]["profiles"]["router"]["wifi"]
                     assert cfg["config"]["profiles"]["router"]["wifi"]["psk_set"] is True
 
-                    # 2. Capabilities report router/bridge supported, station/iot unsupported
+                    # 2. Capabilities report router/bridge/station and iot supported
                     caps = await client.capabilities()
                     assert caps["modes"]["router"]["supported"] is True
                     assert caps["modes"]["bridge"]["supported"] is True
-                    assert caps["modes"]["station"]["supported"] is False
-                    assert caps["features"]["iot"]["supported"] is False
+                    assert caps["modes"]["station"]["supported"] is True
+                    assert caps["features"]["iot"]["supported"] is True
                     assert caps["wifi"]["country"] == "UA"
 
                     # 3. Validate invalid and valid patches

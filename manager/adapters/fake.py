@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from ..core.channels import Capabilities
 from ..core.render import Rendered
+from ..core.segments import Segments
 from .base import AdapterError
 from .linux import update_etc_hosts
 
@@ -31,6 +33,7 @@ class FakeAdapter:
             "wlan0": [],
         }
         self.interface_up: Dict[str, bool] = {"eth0": True, "wlan0": True}
+        self.carrier: Dict[str, bool] = {"eth0": True, "wlan0": True}
         self.interface_macs: Dict[str, str] = {
             "eth0": "dc:a6:32:00:00:01",
             "wlan0": "dc:a6:32:00:00:02",
@@ -46,7 +49,17 @@ class FakeAdapter:
         self._ap_checks: int = 0
         self.uptime_seconds: float = 1234.5
         self.iw_stations_output: str = ""
+        self.iw_link_output: str = "Not connected.\n"
+        # Sample `nmcli -t -f SSID,CHAN,SIGNAL,SECURITY dev wifi list` output for local development.
+        self.wifi_scan_output: str = "Home-WiFi:6:82:WPA2\nCafe\\:Guest:11:54:\nNeighbour 5G:36:40:WPA2 WPA3\n:1:30:WPA2\n"
         self.dnsmasq_leases_output: str = ""
+
+        self.wifi_isolation: bool = False
+        self.arp_offload: bool = True
+        self.all_sta_output: str = ""  # `hostapd_cli all_sta`
+        self.segments: Optional[Segments] = None  # what the nftables sets hold
+        self.iot_hosts: Optional[str] = None
+        self.ap_event = threading.Event()
 
         # Recorded calls
         self.actions: List[Tuple[str, ...]] = []
@@ -59,6 +72,7 @@ class FakeAdapter:
         self.fail_health_nft: bool = False
         self.fail_health_dhcp: bool = False
         self.fail_health_ip: bool = False
+        self.fail_health_isolation: bool = False
 
     # --- Files ---
     def write_files(self, files: Iterable[Rendered]) -> None:
@@ -99,6 +113,9 @@ class FakeAdapter:
         self._maybe_fail("systemd", "daemon-reload")
         self.actions.append(("systemd", "daemon-reload"))
 
+    def reconnect_uplink(self) -> None:
+        self.actions.append(("networkmanager", "reconnect-uplink"))
+
     def networkmanager_reload(self, mode: str) -> None:
         self._maybe_fail("networkmanager", "reload")
         self.actions.append(("networkmanager", "reload", mode))
@@ -116,9 +133,27 @@ class FakeAdapter:
                     self.interface_ips["br0"] = [("192.168.1.50", 24)]
                     self.wan_gateway = "192.168.1.1"
             self.interface_ips["eth0"] = []
+        elif mode == "station":
+            self.interface_up.pop("br0", None)
+            self.interface_ips.pop("br0", None)
+            self.wan_interface = "wlan0"
+            lan_file = self.files.get("/etc/NetworkManager/system-connections/station-lan.nmconnection")
+            lan = re.search(r"address1=([0-9.]+)/(\d+)", lan_file[0].decode("utf-8")) if lan_file else None
+            # NetworkManager only activates the static eth0 address when a cable is plugged in.
+            self.interface_ips["eth0"] = [(lan.group(1), int(lan.group(2)))] if lan and self.carrier.get("eth0") else []
+            up_file = self.files.get("/etc/NetworkManager/system-connections/station-uplink.nmconnection")
+            wan = re.search(r"address1=([0-9.]+)/(\d+),([0-9.]+)", up_file[0].decode("utf-8")) if up_file else None
+            if wan:
+                self.interface_ips["wlan0"] = [(wan.group(1), int(wan.group(2)))]
+                self.wan_gateway = wan.group(3)
+            else:
+                self.interface_ips["wlan0"] = [("192.168.1.57", 24)]
+                self.wan_gateway = "192.168.1.1"
         else:
             self.interface_up.pop("br0", None)
             self.interface_ips.pop("br0", None)
+            if self.wan_interface == "wlan0":
+                self.interface_ips["wlan0"] = []  # NetworkManager releases wlan0 for hostapd
             self.wan_interface = "eth0"
             wan_file = self.files.get("/etc/NetworkManager/system-connections/router-wan.nmconnection")
             if wan_file:
@@ -146,6 +181,13 @@ class FakeAdapter:
         self.actions.append(("lan-address", "flush", interface))
         self.interface_ips[interface] = []
 
+    def set_wifi_isolation(self, enabled: bool) -> None:
+        verb = "on" if enabled else "off"
+        self._maybe_fail("wifi-isolation", verb)
+        self.actions.append(("wifi-isolation", verb))
+        self.wifi_isolation = enabled
+        self.arp_offload = not enabled
+
     def service_action(self, unit: str, verb: str) -> None:
         self._maybe_fail(unit, verb)
         self.actions.append((unit, verb))
@@ -157,27 +199,37 @@ class FakeAdapter:
 
         if unit == "nftables" and verb == "reload":
             # Reloading rules does not start or enable an inactive nftables.service unit.
-            self.nftables_loaded = "/etc/nftables.conf" in self.files
+            self._load_nftables()
             return
 
         self.service_states[unit] = "active"
         if unit == "hostapd":
             self._ap_checks = 0
+            self.arp_offload = True  # the driver resets it about a second after the AP starts
+            # wifi-isolation.conf sets it. Without the file a restart leaves the chip as it was.
+            if "/etc/systemd/system/hostapd.service.d/wifi-isolation.conf" in self.files:
+                self.wifi_isolation = True
             # Simulate lan-ip.conf ExecStartPost when present
             dropin = self.files.get("/etc/systemd/system/hostapd.service.d/lan-ip.conf")
             if dropin:
-                match = re.search(r"ip addr add ([0-9.]+)/(\d+) dev (\S+)", dropin[0].decode("utf-8"))
-                if match:
-                    self.interface_ips[match.group(3)] = [(match.group(1), int(match.group(2)))]
+                added = re.findall(r"ip addr add ([0-9.]+)/(\d+) dev (\S+)", dropin[0].decode("utf-8"))
+                for interface in {name for _, _, name in added}:
+                    self.interface_ips[interface] = [(ip, int(prefix)) for ip, prefix, name in added if name == interface]
         elif unit == "dnsmasq":
             self.dhcp_listening.clear()
             cfg = self.files.get("/etc/dnsmasq.d/router.conf")
             if cfg and b"dhcp-range=" in cfg[0]:
-                ips = self.interface_ipv4_addresses("wlan0")
-                for ip in ips:
+                iface = re.search(r"^interface=(\S+)$", cfg[0].decode("utf-8"), re.M)
+                for ip in self.interface_ipv4_addresses(iface.group(1) if iface else "wlan0"):
                     self.dhcp_listening.add(ip)
         elif unit == "nftables":
-            self.nftables_loaded = "/etc/nftables.conf" in self.files
+            self._load_nftables()
+
+    def _load_nftables(self) -> None:
+        ruleset = self.files.get("/etc/nftables.conf")
+        self.nftables_loaded = ruleset is not None
+        has_sets = ruleset is not None and b"set iot_macs" in ruleset[0]
+        self.segments = Segments(frozenset(), frozenset()) if has_sets else None  # a reload empties them
 
     # --- Health & DFS probes ---
     def is_service_active(self, unit: str) -> bool:
@@ -208,6 +260,52 @@ class FakeAdapter:
         if not self.ap_operational:
             return False
         return self._ap_checks >= self.ap_ready_after_checks
+
+    def is_wifi_isolation_enforced(self) -> bool:
+        return self.wifi_isolation and not self.fail_health_isolation
+
+    def is_arp_offload_off(self) -> bool:
+        return not self.arp_offload
+
+    def has_carrier(self, interface: str) -> bool:
+        return bool(self.carrier.get(interface, False))
+
+    # --- Wi-Fi segments (IoT) ---
+    def read_ap_stations(self) -> str:
+        return self.all_sta_output
+
+    def read_segments(self) -> Optional[Segments]:
+        return self.segments
+
+    def deauthenticate(self, mac: str) -> None:
+        self.actions.append(("hostapd", "deauthenticate", mac))
+
+    def read_iot_hosts(self) -> Optional[str]:
+        return self.iot_hosts
+
+    def write_iot_hosts(self, content: str, restart: bool = True) -> None:
+        if content == self.iot_hosts:
+            return
+        self.iot_hosts = content
+        self.actions.append(("iot-hosts", "restart" if restart else "write"))
+
+    def apply_nft_script(self, script: str) -> None:
+        if self.segments is None:
+            raise AdapterError("nftables set does not exist")
+        self.actions.append(("nft-script", script))
+        self.segments = Segments(
+            main=frozenset(self._added(script, "inet filter main_macs")),
+            iot=frozenset(self._added(script, "inet filter iot_macs")),
+        )
+
+    @staticmethod
+    def _added(script: str, name: str) -> List[str]:
+        match = re.search(r"^add element %s \{ (.+) \}$" % name, script, re.M)
+        return match.group(1).split(", ") if match else []
+
+    def wait_ap_event(self, timeout: float) -> None:
+        self.ap_event.wait(timeout)
+        self.ap_event.clear()
 
     # --- Status & hardware probes ---
     def read_ip_addr_json(self) -> str:
@@ -259,6 +357,13 @@ class FakeAdapter:
 
     def read_iw_stations(self, interface: str) -> str:
         return self.iw_stations_output
+
+    def read_iw_link(self, interface: str) -> str:
+        return self.iw_link_output
+
+    def scan_wifi_raw(self, *, temporary_interface: bool) -> str:
+        self.actions.append(("wifi", "scan", str(temporary_interface)))
+        return self.wifi_scan_output
 
     def read_dnsmasq_leases(self) -> str:
         return self.dnsmasq_leases_output

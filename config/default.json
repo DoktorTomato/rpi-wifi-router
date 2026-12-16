@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "active_mode": "router",
   "shared": {
     "hostname": "rpi-router",
@@ -31,7 +31,14 @@
       "nat": { "enabled": true },
       "port_forwards": [],
       "wan_ssh": false,
-      "iot": { "enabled": false }
+      "iot": {
+        "enabled": false,
+        "address": "192.168.20.1",
+        "prefix": 24,
+        "range_start": "192.168.20.50",
+        "range_end": "192.168.20.150",
+        "lease_time": "12h"
+      }
     },
     "bridge": {
       "management": { "method": "dhcp" },
@@ -43,6 +50,22 @@
         "security": "wpa2-psk"
       }
     },
-    "station": {}
+    "station": {
+      "uplink": { "ssid": "Home-WiFi", "security": "open", "hidden": false },
+      "wan": { "method": "dhcp" },
+      "lan": {
+        "address": "192.168.77.1",
+        "prefix": 24,
+        "dhcp": {
+          "enabled": true,
+          "range_start": "192.168.77.50",
+          "range_end": "192.168.77.150",
+          "lease_time": "12h",
+          "reservations": []
+        },
+        "dns": { "cache_size": 1000, "upstreams": [] }
+      },
+      "wan_ssh": false
+    }
   }
 }

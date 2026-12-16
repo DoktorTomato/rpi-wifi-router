@@ -10,6 +10,7 @@ from .files import BY_PATH
 from .render import Rendered, render
 
 LAN_ADDRESS_DROPIN = "/etc/systemd/system/hostapd.service.d/lan-ip.conf"
+ISOLATION_DROPIN = "/etc/systemd/system/hostapd.service.d/wifi-isolation.conf"
 
 # Execution order and what "apply a change" means for each service.
 # "enable" is enable + restart, "disable" is stop + disable.
@@ -20,6 +21,7 @@ ORDER = (
     ("hostname", "set"),
     ("sysctl", "apply"),
     ("lan-address", "flush"),
+    ("wifi-isolation", "off"),
     ("hostapd", "restart"),
     ("dnsmasq", "restart"),
     ("nftables", "reload"),
@@ -54,7 +56,7 @@ def hashes(files: Iterable[Rendered]) -> Dict[str, str]:
 
 def _management_path(model: dict) -> dict:
     """Settings that can cut the user off if they are wrong."""
-    result = {key: model.get(key) for key in ("country", "wifi", "lan", "wan_ssh", "management")}
+    result = {key: model.get(key) for key in ("country", "wifi", "lan", "wan_ssh", "management", "iot")}
     if "wan" in model:
         result["wan"] = {k: v for k, v in model["wan"].items() if k != "dns"}
     if model["mode"] == "bridge":
@@ -91,8 +93,10 @@ def make_plan(
         services.add("systemd")
     if LAN_ADDRESS_DROPIN in remove:
         services.add("lan-address")  # the address it added would stay on wlan0
+    if ISOLATION_DROPIN in remove:
+        services.add("wifi-isolation")  # the chip keeps ap_isolate across hostapd restarts
 
-    running = {BY_PATH[f.path].service for f in files} | {"systemd", "lan-address"}
+    running = {BY_PATH[f.path].service for f in files} | {"systemd", "lan-address", "wifi-isolation"}
     installed = (
         {BY_PATH[p].service for p in applied if p in BY_PATH and applied[p]}
         if previous is not None
@@ -106,7 +110,13 @@ def make_plan(
             return Action(service, "enable")
         return Action(service, verb)
 
-    actions = tuple(action(service, verb) for service, verb in ORDER if service in services)
+    ordered = [action(service, verb) for service, verb in ORDER if service in services]
+    # Teardown before setup (after daemon-reload): stop services that go away and flush the old LAN
+    # address first, so e.g. hostapd releases wlan0 before NetworkManager takes it for station mode.
+    reload = [a for a in ordered if a.service == "systemd"]
+    teardown = [a for a in ordered if a.verb in ("disable", "flush", "off")]
+    setup = [a for a in ordered if a not in reload and a not in teardown]
+    actions = tuple(reload + teardown + setup)
     changed = bool(write or remove)
     restarts_ap = any(a.service == "hostapd" for a in actions)
     return Plan(
@@ -114,5 +124,5 @@ def make_plan(
         remove=remove,
         actions=actions,
         risky=_risks(previous, doc) if changed else (),
-        waits_for_dfs=restarts_ap and derive(doc)["wifi"]["dfs"],
+        waits_for_dfs=restarts_ap and bool(derive(doc).get("wifi", {}).get("dfs")),
     )

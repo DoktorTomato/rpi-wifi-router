@@ -23,14 +23,14 @@ CSRF_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
 
 
 @asynccontextmanager
-async def _running_stack(tmp_path: Path, *, build_static: bool = False):
+async def _running_stack(tmp_path: Path, *, build_static: bool = False, adapter: FakeAdapter = None):
     web_state_dir = tmp_path / "web"
     paths = Paths.resolve(
         state_dir=tmp_path / "manager",
         reset_flag=tmp_path / "factory-reset",
         web_auth_file=web_state_dir / "auth.json",
     )
-    adapter = FakeAdapter(capabilities=Capabilities(ap=True, dfs=False))
+    adapter = adapter or FakeAdapter(capabilities=Capabilities(ap=True, dfs=False))
     static_dir = tmp_path / "static"
     if build_static:
         (static_dir / "assets").mkdir(parents=True, exist_ok=True)
@@ -77,6 +77,22 @@ def test_protected_routes_require_auth(tmp_path: Path):
     asyncio.run(scenario())
 
 
+def test_wifi_scan_route_requires_auth_and_csrf(tmp_path: Path):
+    adapter = FakeAdapter(capabilities=Capabilities(ap=True, dfs=False))
+    adapter.wifi_scan_output = "Home:6:80:WPA2\n"
+
+    async def scenario():
+        async with _running_stack(tmp_path, adapter=adapter) as (http, _app):
+            assert (await http.post("/api/wifi/scan", headers=CSRF_HEADERS)).status_code == 401
+            await _login(http)
+            assert (await http.post("/api/wifi/scan")).status_code == 403
+            ok = await http.post("/api/wifi/scan", headers=CSRF_HEADERS)
+            assert ok.status_code == 200
+            assert ok.json()["networks"] == [{"ssid": "Home", "channel": 6, "signal": 80, "security": "wpa2-psk"}]
+
+    asyncio.run(scenario())
+
+
 def test_status_capabilities_config_and_non_risky_apply(tmp_path: Path):
     async def scenario():
         async with _running_stack(tmp_path) as (http, _app):
@@ -92,7 +108,7 @@ def test_status_capabilities_config_and_non_risky_apply(tmp_path: Path):
             caps = await http.get("/api/capabilities", params={"country": "ua"})
             assert caps.status_code == 200
             assert caps.json()["modes"]["router"]["supported"] is True
-            assert caps.json()["modes"]["station"]["supported"] is False
+            assert caps.json()["modes"]["station"]["supported"] is True
 
             cfg_resp = await http.get("/api/config")
             assert cfg_resp.status_code == 200
