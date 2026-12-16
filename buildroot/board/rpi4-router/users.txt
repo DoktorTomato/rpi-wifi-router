@@ -1,0 +1,2 @@
+# Dedicated unprivileged system account for the Web UI service and manager socket group
+router-web -1 router-web -1 * /nonexistent /sbin/nologin - RPi Router Web UI user

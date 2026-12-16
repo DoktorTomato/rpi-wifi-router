@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: Python tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: scripts/requirements*.txt
+
+      - name: Install Python dependencies
+        run: python -m pip install -r scripts/requirements-dev.txt
+
+      - name: Run pytest
+        run: pytest -q
+
+  buildroot-check:
+    name: Web UI build & Buildroot defconfig check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: webui/frontend/package-lock.json
+
+      - name: Install Buildroot Kconfig prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio curl file flex gawk \
+            libncurses-dev libssl-dev patch perl python3 rsync unzip xz-utils
+
+      - name: Cache Buildroot downloads
+        uses: actions/cache@v4
+        with:
+          path: /tmp/br-work/dl
+          key: br-dl-check-${{ hashFiles('buildroot/version.env') }}
+          restore-keys: |
+            br-dl-check-
+
+      - name: Build frontend and validate Buildroot defconfig
+        run: |
+          bash scripts/build-image.sh \
+            --check-config \
+            --work-dir /tmp/br-work

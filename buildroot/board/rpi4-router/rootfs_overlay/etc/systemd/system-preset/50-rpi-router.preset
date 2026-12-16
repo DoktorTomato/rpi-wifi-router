@@ -1,0 +1,9 @@
+enable NetworkManager.service
+enable sshd.service
+enable systemd-timesyncd.service
+enable rpi-wifi-unblock.service
+enable rpi-router-manager.service
+enable rpi-router-webui.service
+disable hostapd.service
+disable dnsmasq.service
+disable nftables.service

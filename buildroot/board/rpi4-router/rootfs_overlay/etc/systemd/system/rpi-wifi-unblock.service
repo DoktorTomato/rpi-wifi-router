@@ -1,0 +1,12 @@
+[Unit]
+Description=Unblock Raspberry Pi Wi-Fi radio via rfkill
+After=systemd-udevd.service
+Before=NetworkManager.service rpi-router-manager.service hostapd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/rfkill unblock wifi
+
+[Install]
+WantedBy=multi-user.target

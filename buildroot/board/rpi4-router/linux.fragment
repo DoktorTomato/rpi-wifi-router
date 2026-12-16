@@ -1,0 +1,41 @@
+# Extra kernel options required by rpi-wifi-router (Router / Bridge / Station + systemd)
+# Applied on top of Raspberry Pi bcm2711_defconfig.
+
+# Netfilter / nftables (firewall, stateful conntrack, NAT/masquerade, port forwarding)
+CONFIG_NETFILTER=y
+CONFIG_NF_CONNTRACK=y
+CONFIG_NF_NAT=y
+CONFIG_NF_TABLES=y
+CONFIG_NF_TABLES_INET=y
+CONFIG_NF_TABLES_IPV4=y
+CONFIG_NF_TABLES_IPV6=y
+CONFIG_NFT_CT=y
+CONFIG_NFT_LIMIT=y
+CONFIG_NFT_MASQ=y
+CONFIG_NFT_NAT=y
+CONFIG_NFT_REJECT=y
+CONFIG_NFT_REJECT_INET=y
+CONFIG_NFT_FIB_INET=y
+CONFIG_NFT_COMPAT=y
+
+# L2 bridging (Bridge mode)
+CONFIG_BRIDGE=y
+CONFIG_BRIDGE_NETFILTER=m
+CONFIG_NF_TABLES_BRIDGE=m
+
+# Built-in Raspberry Pi 4 Wi-Fi (BCM43455 / brcmfmac) + nl80211 + rfkill
+CONFIG_RFKILL=y
+CONFIG_CFG80211=m
+CONFIG_CFG80211_WEXT=y
+CONFIG_MAC80211=m
+CONFIG_BRCMFMAC=m
+CONFIG_BRCMFMAC_SDIO=y
+
+# systemd security hardening & sandboxing (ProtectSystem, AmbientCapabilities, cgroups)
+CONFIG_CGROUPS=y
+CONFIG_CGROUP_BPF=y
+CONFIG_AUTOFS_FS=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_SECCOMP=y
+CONFIG_SECCOMP_FILTER=y
