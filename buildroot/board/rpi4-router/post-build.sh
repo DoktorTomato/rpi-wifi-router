@@ -32,7 +32,25 @@ for required_bin in nft ip hostapd hostapd_cli dnsmasq nmcli iw rfkill sysctl ss
     fi
 done
 
-# 3. Enable rpi-wifi-unblock.service and ensure manager-owned services start disabled on first boot
+# 3. Verify required systemd unit files exist in target rootfs
+for required_unit in \
+    NetworkManager.service \
+    wpa_supplicant.service \
+    hostapd.service \
+    dnsmasq.service \
+    nftables.service \
+    sshd.service \
+    rpi-wifi-unblock.service \
+    rpi-router-manager.service \
+    rpi-router-webui.service; do
+    if [ ! -e "${TARGET_DIR}/etc/systemd/system/${required_unit}" ] && \
+       [ ! -e "${TARGET_DIR}/usr/lib/systemd/system/${required_unit}" ]; then
+        echo "ERROR: required systemd unit '${required_unit}' not found in target rootfs" >&2
+        exit 1
+    fi
+done
+
+# 4. Enable rpi-wifi-unblock.service and ensure manager-owned services start disabled on first boot
 install -d -m 0755 "${TARGET_DIR}/etc/systemd/system/multi-user.target.wants"
 ln -sf /etc/systemd/system/rpi-wifi-unblock.service \
     "${TARGET_DIR}/etc/systemd/system/multi-user.target.wants/rpi-wifi-unblock.service"
