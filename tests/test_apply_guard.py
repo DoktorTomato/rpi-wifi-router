@@ -777,7 +777,7 @@ def test_boot_turns_iot_off_instead_of_resetting_when_the_chip_refuses_isolation
         assert store.get_state().boot_failures == 0
         profile = store.get_current().document["profiles"]["router"]
         assert profile["wifi"]["ssid"] == "Home"
-        assert profile["iot"] == dict(IOT, enabled=False, lease_time="12h")  # the password is kept
+        assert profile["iot"] == dict(IOT, enabled=False, lease_time="12h", allow_device_to_device=False)  # the password is kept
         assert store.get_state().setup_completed is True
         assert "/etc/hostapd/hostapd.wpa_psk" not in fake.files  # IoT devices cannot join at all
         status = mgr.get_status()

@@ -90,12 +90,18 @@ keeps retrying. If the upstream network's subnet overlaps the LAN subnet, the Da
 ## IoT Isolation (Router mode)
 
 The same Wi-Fi network gets a second password. Devices that join with it get internet and DNS only: no access to the
-main network, to other IoT devices, to this page, or to private networks behind the WAN port.
+main network, to other IoT devices (unless you allow it), to this page, or to private networks behind the WAN port.
 
 1. **Network & Mode → Router Profile → IoT Network Isolation.** Turn it on, type an IoT password (it must differ from the
    main one) and save. The access point restarts, so reconnect with the **main** password and press **Confirm & Keep**.
 2. Connect each IoT device with the IoT password. It gets an address in `192.168.20.0/24` and an **IoT** label on the
    Dashboard. To move a device between segments, let it forget the network and join with the other password.
+
+**Allow IoT devices to talk to each other** is off by default. Turn it on for smart home devices that control each other
+directly, for example a Home Assistant hub on the IoT password. They still cannot reach the main network, this page or
+private networks behind the WAN port, but one hacked IoT device could then attack the others. Their traffic goes through
+the Pi, so devices that find each other by broadcast or multicast may still not work: use IP addresses. Turning it off
+also ends connections that are already open.
 
 The badge shows the live state: **Enforced** means the Wi-Fi chip reports client isolation and the firewall rules are
 loaded; **Not active** means one of them is missing, and the Dashboard shows a warning.

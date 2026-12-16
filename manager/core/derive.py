@@ -108,6 +108,7 @@ def _iot(profile: dict) -> Optional[dict]:
         "range_end": iot["range_end"],
         "lease_time": iot.get("lease_time", "12h"),
         "psk": wpa_psk(iot["passphrase"], profile["wifi"]["ssid"]),
+        "allow_device_to_device": iot.get("allow_device_to_device", False),
     }
 
 

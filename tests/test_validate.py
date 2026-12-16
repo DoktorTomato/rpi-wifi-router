@@ -180,6 +180,14 @@ def test_iot_enabled_is_valid():
     assert validate(iot_router()) == []
 
 
+def test_iot_device_to_device_is_optional_and_off_by_default():
+    assert validate(iot_router(allow_device_to_device=True)) == []
+    assert paths(iot_router(allow_device_to_device="yes")) == ["profiles.router.iot.allow_device_to_device"]
+    doc = iot_router()
+    doc["profiles"]["router"]["iot"].pop("allow_device_to_device", None)  # saved before the switch existed
+    assert validate(doc) == [] and derive(doc)["iot"]["allow_device_to_device"] is False
+
+
 def test_stored_documents_without_iot_fields_stay_valid():
     doc = patched({})
     doc["profiles"]["router"]["iot"] = {"enabled": False}
@@ -221,5 +229,6 @@ def test_iot_render_model():
         "range_end": "192.168.20.150",
         "lease_time": "12h",
         "psk": wpa_psk("iot-passphrase", "RPi-Router-Setup"),
+        "allow_device_to_device": False,
     }
     assert model["wifi"]["psk"] == wpa_psk("rpi-router-setup", "RPi-Router-Setup")

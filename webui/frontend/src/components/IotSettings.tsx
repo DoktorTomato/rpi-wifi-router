@@ -20,6 +20,7 @@ export function iotPatch(iot: IotConfig, passphrase: string): Record<string, unk
   const full = { ...DEFAULTS, ...iot };
   return {
     enabled: true,
+    allow_device_to_device: Boolean(iot.allow_device_to_device),
     address: full.address.trim(),
     prefix: Number(full.prefix),
     range_start: full.range_start.trim(),
@@ -153,6 +154,22 @@ export function IotSettings({
             {textField("range_start", "DHCP Range Start")}
             {textField("range_end", "DHCP Range End")}
           </div>
+
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-3.5 hover:bg-slate-50">
+            <input
+              type="checkbox"
+              checked={Boolean(iot.allow_device_to_device)}
+              onChange={(e) => onChange({ ...iot, allow_device_to_device: e.target.checked })}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            <div>
+              <span className="block text-sm font-semibold text-slate-900">Allow IoT devices to talk to each other</span>
+              <span className="text-xs text-slate-500">
+                For smart home devices that control each other directly, for example a hub on the IoT password. They still
+                cannot reach your main devices, but one hacked IoT device could attack the others.
+              </span>
+            </div>
+          </label>
 
           <ul className="list-disc space-y-1 rounded-lg border border-amber-200 bg-amber-50 py-3 pl-8 pr-3.5 text-xs text-amber-900">
             <li>AirPlay, Chromecast and printer discovery may stop working between your Wi-Fi devices.</li>

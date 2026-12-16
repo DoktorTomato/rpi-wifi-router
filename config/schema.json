@@ -157,6 +157,7 @@
             "prefix": { "$ref": "#/definitions/prefix" },
             "range_start": { "$ref": "#/definitions/ipv4" },
             "range_end": { "$ref": "#/definitions/ipv4" },
+            "allow_device_to_device": { "type": "boolean" },
             "lease_time": { "type": "string", "pattern": "^[1-9][0-9]{0,3}[smhd]$" }
           },
           "if": { "properties": { "enabled": { "const": true } } },

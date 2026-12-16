@@ -174,6 +174,37 @@ def test_iot_rules_come_before_the_general_accepts():
     assert text.index("ip daddr { 10.0.0.0/8") < text.index('iifname "wlan0" oifname "eth0" accept')
 
 
+IOT_TO_IOT = 'iifname "wlan0" ip saddr 192.168.20.0/24 ip daddr 192.168.20.0/24 '
+
+
+def forward_chain(doc):
+    text = nft(doc)
+    return text[text.index("chain forward"):text.index("table ip nat")]
+
+
+def test_iot_devices_cannot_reach_each_other_by_default():
+    chain = forward_chain(iot_router())
+    assert IOT_TO_IOT + "accept" not in chain
+    # Before the established rule, so that turning the switch off also ends connections that are already open.
+    assert chain.index(IOT_TO_IOT + "drop") < chain.index("ct state established")
+
+
+def test_iot_devices_can_reach_each_other_when_allowed():
+    chain = forward_chain(iot_router(allow_device_to_device=True))
+    assert IOT_TO_IOT + "drop" not in chain
+    # Before the rule that drops private networks, which also contain the IoT subnet.
+    assert chain.index(IOT_TO_IOT + "accept") < chain.index("ip daddr { 10.0.0.0/8")
+
+
+def test_allowing_iot_devices_changes_nothing_else():
+    strict, open_ = files_of(iot_router()), files_of(iot_router(allow_device_to_device=True))
+    assert [p for p in strict if strict[p].content != open_[p].content] == ["/etc/nftables.conf"]
+    changed = set(nft(iot_router()).splitlines()) ^ set(nft(iot_router(allow_device_to_device=True)).splitlines())
+    assert {line.strip() for line in changed if not line.strip().startswith("#")} == {
+        IOT_TO_IOT + "drop", IOT_TO_IOT + "accept"
+    }
+
+
 def test_no_iot_sets_when_disabled():
     assert "macs" not in nft(DEFAULT) and "table arp" not in nft(DEFAULT)
 
