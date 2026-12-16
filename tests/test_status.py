@@ -1,7 +1,7 @@
 import asyncio
 import json
 
-from conftest import DEFAULT
+from conftest import DEFAULT, station
 from manager.adapters import FakeAdapter
 from manager.core.channels import Capabilities
 from manager.paths import Paths
@@ -13,9 +13,11 @@ from manager.runtime.status import (
     parse_dnsmasq_leases,
     parse_ip_addr,
     parse_iw_info,
+    parse_iw_link,
     parse_iw_stations,
     parse_wan_status,
 )
+from manager.runtime.wifi_scan import parse_scan
 from manager.storage.store import ConfigStore
 
 SAMPLE_IP_ADDR = json.dumps([
@@ -139,7 +141,7 @@ def test_capabilities_reports_modes_iot_and_dfs_channels():
     caps_no_dfs = build_capabilities(Capabilities(ap=True, dfs=False), "UA")
     assert caps_no_dfs["modes"]["router"]["supported"] is True
     assert caps_no_dfs["modes"]["bridge"]["supported"] is True
-    assert caps_no_dfs["modes"]["station"]["supported"] is False
+    assert caps_no_dfs["modes"]["station"]["supported"] is True
     assert caps_no_dfs["features"]["iot"]["supported"] is False
     ch5 = {c["channel"]: c for c in caps_no_dfs["wifi"]["channels"]["5"]}
     assert ch5[36] == {"channel": 36, "dfs": False, "allowed": True}
@@ -148,6 +150,82 @@ def test_capabilities_reports_modes_iot_and_dfs_channels():
     caps_dfs = build_capabilities(Capabilities(ap=True, dfs=True), "UA")
     ch5_dfs = {c["channel"]: c for c in caps_dfs["wifi"]["channels"]["5"]}
     assert ch5_dfs[52] == {"channel": 52, "dfs": True, "allowed": True}
+
+
+def test_parse_scan_escaped_colon_and_hidden():
+    raw = "Cafe\\:Bar:6:70:WPA2\n:11:60:WPA2\nCafe\\:Bar:1:40:WPA2\nOpenNet:1:30:\nNew:36:50:WPA3\nMixed:1:20:WPA2 WPA3\n"
+    assert parse_scan(raw) == [
+        {"ssid": "Cafe:Bar", "channel": 6, "signal": 70, "security": "wpa2-psk"},
+        {"ssid": "New", "channel": 36, "signal": 50, "security": "wpa3-sae"},
+        {"ssid": "OpenNet", "channel": 1, "signal": 30, "security": "open"},
+        {"ssid": "Mixed", "channel": 1, "signal": 20, "security": "wpa2-psk"},
+    ]
+    assert parse_scan("") == []
+    assert parse_scan("Back\\\\slash:1:10:WPA1 WPA2\n") == [
+        {"ssid": "Back\\slash", "channel": 1, "signal": 10, "security": "wpa2-psk"},
+    ]
+
+
+def test_parse_iw_link():
+    raw = "Connected to 38:32:7a:49:d3:d7 (on wlan0)\n\tSSID: micro2G\n\tfreq: 2412.0\n\tsignal: -41 dBm\n"
+    assert parse_iw_link(raw) == {
+        "connected": True,
+        "bssid": "38:32:7a:49:d3:d7",
+        "ssid": "micro2G",
+        "frequency_mhz": 2412,
+        "signal_dbm": -41,
+    }
+    assert parse_iw_link("Not connected.\n") == {"connected": False}
+    assert parse_iw_link("") == {"connected": False}
+
+
+def _station_manager(tmp_path, fake):
+    paths = Paths.resolve(state_dir=tmp_path, reset_flag=tmp_path / "factory-reset")
+    store = ConfigStore(paths.db)
+    boot_recover(store, fake, paths=paths, default_doc=station())
+    return store, ConfigManager(store, fake, paths=paths, default_doc=station())
+
+
+def test_station_status_has_no_wifi_clients(tmp_path):
+    fake = FakeAdapter()
+    # On a client interface `iw station dump` lists the upstream access point.
+    fake.iw_stations_output = "Station 38:32:7a:49:d3:d7 (on wlan0)\n\tsignal:  \t-41 dBm\n"
+    fake.dnsmasq_leases_output = "1700000000 aa:bb:cc:00:00:99 192.168.77.60 desktop *\n"
+    fake.iw_link_output = "Connected to 38:32:7a:49:d3:d7 (on wlan0)\n\tSSID: Home\n\tfreq: 5180\n\tsignal: -50 dBm\n"
+    store, mgr = _station_manager(tmp_path, fake)
+    try:
+        st = mgr.get_status()
+        assert st["mode"] == "station"
+        assert st["wifi"]["stations"] == []
+        assert [c["mac"] for c in st["clients"]] == ["aa:bb:cc:00:00:99"]
+        assert st["uplink"]["ssid"] == "Home" and st["uplink"]["signal_dbm"] == -50
+        assert st["wan"]["interface"] == "wlan0"
+        assert st["warnings"] == []
+    finally:
+        store.close()
+
+
+def test_station_status_warns_on_overlap(tmp_path):
+    fake = FakeAdapter()
+    store, mgr = _station_manager(tmp_path, fake)
+    try:
+        fake.interface_ips["wlan0"] = [("192.168.77.20", 24)]
+        warnings = mgr.get_status()["warnings"]
+        assert len(warnings) == 1 and "192.168.77.0/24" in warnings[0]
+    finally:
+        store.close()
+
+
+def test_router_status_has_no_uplink(tmp_path):
+    paths = Paths.resolve(state_dir=tmp_path, reset_flag=tmp_path / "factory-reset")
+    store = ConfigStore(paths.db)
+    fake = FakeAdapter()
+    try:
+        boot_recover(store, fake, paths=paths, default_doc=DEFAULT)
+        st = ConfigManager(store, fake, paths=paths, default_doc=DEFAULT).get_status()
+        assert st["uplink"] is None and st["warnings"] == []
+    finally:
+        store.close()
 
 
 def test_manager_status_includes_pending_token_and_clients(tmp_path):

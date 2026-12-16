@@ -4,10 +4,10 @@ import shutil
 
 import pytest
 
-from conftest import DEFAULT, ROOT, bridge, patched, router
+from conftest import DEFAULT, ROOT, bridge, patched, router, station
 from manager.core.channels import Capabilities
 from manager.core.files import FILES
-from manager.core.render import TEMPLATES, render
+from manager.core.render import TEMPLATES, keyfile_string, render, ssid_bytes
 from manager.core.validate import prepare
 
 GOLDEN = ROOT / "tests" / "golden"
@@ -34,6 +34,13 @@ CASES = {
     "bridge_static": bridge(management={
         "method": "static", "address": "192.168.1.5", "prefix": 24, "gateway": "192.168.1.1", "dns": ["192.168.1.1"],
     }),
+    "station_default": station(),
+    "station_wpa3_static": station(
+        uplink={"ssid": "Дім;#1", "security": "wpa3-sae", "passphrase": " a\\b;c#d ", "hidden": True},
+        wan={"method": "static", "address": "192.168.1.57", "prefix": 24, "gateway": "192.168.1.1"},
+        lan={"dns": {"upstreams": ["1.1.1.1"]}},
+        wan_ssh=True,
+    ),
 }
 
 
@@ -64,13 +71,45 @@ def test_every_template_is_listed():
     assert on_disk == {f.template for f in FILES}
 
 
-@pytest.mark.parametrize("name", CASES)
+def secret_line(doc):
+    """The rendered line that carries the active profile's passphrase, or None for an open network."""
+    profile = doc["profiles"][doc["active_mode"]]
+    if doc["active_mode"] == "station":
+        uplink = profile["uplink"]
+        return None if uplink["security"] == "open" else ("psk=" + keyfile_string(uplink["passphrase"])).encode()
+    return b"wpa_passphrase=" + profile["wifi"]["passphrase"].encode()
+
+
+@pytest.mark.parametrize("name", [n for n in CASES if secret_line(CASES[n])])
 def test_files_with_the_passphrase_are_private(name):
-    doc = CASES[name]
-    secret = doc["profiles"][doc["active_mode"]]["wifi"]["passphrase"].encode()
-    rendered = render(prepare(doc, Capabilities(dfs=True)))
-    holders = [f for f in rendered if b"wpa_passphrase=" + secret in f.content]
+    line = secret_line(CASES[name])
+    rendered = render(prepare(CASES[name], Capabilities(dfs=True)))
+    holders = [f for f in rendered if line in f.content]
     assert holders and all(f.perms == 0o600 for f in holders)
+
+
+def test_keyfile_escaping():
+    assert keyfile_string(" a\\b;c#d ") == "\\sa\\\\b;c#d\\s"
+    assert keyfile_string("plain") == "plain"
+    assert ssid_bytes("Дім") == "208;148;209;150;208;188;"
+    assert ssid_bytes("Hi") == "72;105;"
+
+
+def test_station_files():
+    paths = {f.path for f in render(prepare(station()))}
+    assert {
+        "/etc/NetworkManager/system-connections/station-uplink.nmconnection",
+        "/etc/NetworkManager/system-connections/station-lan.nmconnection",
+        "/etc/dnsmasq.d/router.conf",
+        "/etc/nftables.conf",
+    } <= paths
+    assert not any("hostapd" in p for p in paths)
+    assert "/etc/NetworkManager/conf.d/99-unmanaged-wlan0.conf" not in paths
+
+
+def test_open_uplink_has_no_security_section():
+    uplink = next(f for f in render(prepare(station())) if f.path.endswith("station-uplink.nmconnection"))
+    assert b"[wifi-security]" not in uplink.content and b"psk=" not in uplink.content
 
 
 def test_order_of_lists_does_not_change_output():

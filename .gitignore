@@ -1,8 +1,16 @@
+# Secrets: both hold the real Wi-Fi passphrase. Never commit them.
 config/local.json
-.venv/
 build/out/
+
+# Python
+.venv/
 __pycache__/
 .pytest_cache/
+
+# Web UI build output and local dev state
 webui/static/
 webui/frontend/node_modules/
 .dev-state/
+
+# macOS
+.DS_Store

@@ -79,6 +79,14 @@ export interface MergedClient {
   lease_expires_at: number | null;
 }
 
+export interface UplinkStatus {
+  connected: boolean;
+  ssid?: string | null;
+  bssid?: string;
+  frequency_mhz?: number | null;
+  signal_dbm?: number | null;
+}
+
 export interface RouterStatus {
   mode: "router" | "bridge" | "station";
   config_version: number;
@@ -91,6 +99,8 @@ export interface RouterStatus {
   wan: WanStatus;
   interfaces: InterfaceInfo[];
   wifi: WifiStatus;
+  uplink: UplinkStatus | null;
+  warnings: string[];
   dhcp_leases: DhcpLease[];
   clients: MergedClient[];
   services: Record<string, string>;
@@ -182,6 +192,28 @@ export interface RouterProfile {
   iot: { enabled: false };
 }
 
+export interface UplinkConfig {
+  ssid: string;
+  security: "wpa2-psk" | "wpa3-sae" | "open";
+  passphrase?: string;
+  psk_set?: boolean;
+  hidden: boolean;
+}
+
+export interface StationProfile {
+  uplink: UplinkConfig;
+  wan: WanConfig;
+  lan: RouterProfile["lan"];
+  wan_ssh: boolean;
+}
+
+export interface WifiScanNetwork {
+  ssid: string;
+  channel: number;
+  signal: number;
+  security: UplinkConfig["security"];
+}
+
 export interface BridgeManagement {
   method: "dhcp" | "static";
   address?: string;
@@ -196,7 +228,7 @@ export interface BridgeProfile {
 }
 
 export interface RouterConfigDocument {
-  schema_version: 1;
+  schema_version: 2;
   active_mode: "router" | "bridge" | "station";
   shared: {
     hostname: string;
@@ -206,7 +238,7 @@ export interface RouterConfigDocument {
   profiles: {
     router: RouterProfile;
     bridge: BridgeProfile;
-    station: Record<string, never>;
+    station: StationProfile;
   };
 }
 

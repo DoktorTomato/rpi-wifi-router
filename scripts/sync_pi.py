@@ -179,7 +179,9 @@ def _post_sync(
         lines.append("done")
         lines.append("sudo systemctl daemon-reload")
         for unit in services:
-            lines.append(f'if systemctl list-unit-files "{unit}.service" | grep -q "{unit}.service"; then')
+            # Not `list-unit-files | grep -q`: with pipefail, grep exiting early can fail the pipe (SIGPIPE)
+            # and the restart is silently skipped.
+            lines.append(f'if systemctl cat "{unit}.service" >/dev/null 2>&1; then')
             lines.append(f'  sudo systemctl restart "{unit}.service"')
             lines.append(f'  echo "service {unit}: $(systemctl is-active "{unit}.service" || true)"')
             lines.append("fi")

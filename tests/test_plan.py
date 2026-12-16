@@ -1,6 +1,6 @@
 import pytest
 
-from conftest import DEFAULT, bridge, patched, router
+from conftest import DEFAULT, bridge, patched, router, station
 from manager.core.plan import Action, hashes, make_plan
 from manager.core.render import render
 
@@ -66,15 +66,51 @@ def test_switching_to_bridge():
     assert plan.risky == ("mode",)
     assert "/etc/dnsmasq.d/router.conf" in plan.remove
     assert "/etc/NetworkManager/system-connections/router-wan.nmconnection" in plan.remove
+    # Teardown first: the old LAN address and services that go away, then the new setup.
     assert actions(plan) == [
         ("systemd", "daemon-reload"),
+        ("lan-address", "flush"),
+        ("dnsmasq", "disable"),
         ("networkmanager", "reload"),
         ("sysctl", "apply"),
-        ("lan-address", "flush"),
         ("hostapd", "restart"),
-        ("dnsmasq", "disable"),
         ("nftables", "reload"),
     ]
+
+
+def test_switching_router_to_station_order():
+    plan = change(station())
+    assert plan.risky == ("mode",)
+    # hostapd must release wlan0 and the old LAN address must be gone before NetworkManager takes wlan0;
+    # flushing afterwards would delete the address NetworkManager just got from the upstream DHCP.
+    assert actions(plan) == [
+        ("systemd", "daemon-reload"),
+        ("lan-address", "flush"),
+        ("hostapd", "disable"),
+        ("networkmanager", "reload"),
+        ("dnsmasq", "restart"),
+        ("nftables", "reload"),
+    ]
+    assert "/etc/NetworkManager/conf.d/99-unmanaged-wlan0.conf" in plan.remove
+
+
+def test_switching_station_to_router_enables_hostapd():
+    plan = change(DEFAULT, station())
+    assert ("hostapd", "enable") in actions(plan)
+    assert plan.risky == ("mode",)
+
+
+def test_station_uplink_change_is_not_risky():
+    old = station()
+    plan = change(station(uplink={"ssid": "Other"}), old)
+    assert actions(plan) == [("networkmanager", "reload")]
+    assert plan.risky == ()
+
+
+def test_station_lan_change_is_risky():
+    old = station()
+    new = station(lan={"address": "192.168.78.1", "dhcp": {"range_start": "192.168.78.50", "range_end": "192.168.78.150"}})
+    assert "lan" in change(new, old).risky
 
 
 def test_switching_back_to_router_enables_dnsmasq():

@@ -24,3 +24,7 @@ def router(**changes):
 
 def bridge(**changes):
     return patched({"active_mode": "bridge", "profiles": {"bridge": changes}})
+
+
+def station(**changes):
+    return patched({"active_mode": "station", "profiles": {"station": changes}})

@@ -5,10 +5,38 @@ from typing import Any, Callable, Dict
 
 from ..errors import ConfigError, Problem
 
-CURRENT_VERSION = 1
+CURRENT_VERSION = 2
+
+# Must stay equal to profiles.station in config/default.json (a test checks it).
+DEFAULT_STATION_PROFILE = {
+    "uplink": {"ssid": "Home-WiFi", "security": "open", "hidden": False},
+    "wan": {"method": "dhcp"},
+    "lan": {
+        "address": "192.168.77.1",
+        "prefix": 24,
+        "dhcp": {
+            "enabled": True,
+            "range_start": "192.168.77.50",
+            "range_end": "192.168.77.150",
+            "lease_time": "12h",
+            "reservations": [],
+        },
+        "dns": {"cache_size": 1000, "upstreams": []},
+    },
+    "wan_ssh": False,
+}
+
+
+def v1_to_v2(doc: dict) -> dict:
+    """Version 1 had an empty placeholder for the station profile."""
+    profiles = doc.get("profiles")
+    if isinstance(profiles, dict) and profiles.get("station") in ({}, None):
+        profiles["station"] = copy.deepcopy(DEFAULT_STATION_PROFILE)
+    return doc
+
 
 # N -> function that turns a version N document into version N + 1
-MIGRATIONS: Dict[int, Callable[[dict], dict]] = {}
+MIGRATIONS: Dict[int, Callable[[dict], dict]] = {1: v1_to_v2}
 
 
 def _fail(message: str) -> ConfigError:

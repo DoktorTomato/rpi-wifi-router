@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -119,6 +120,14 @@ class LinuxAdapter:
         _run(["systemctl", "daemon-reload"])
 
     def networkmanager_reload(self, mode: str) -> None:
+        if mode in ("router", "bridge"):
+            # Leaving station mode: disconnect while NetworkManager still manages wlan0 and still has the
+            # profiles loaded (their keyfiles are already deleted, but NM only notices on "connection reload").
+            for name in ("station-uplink", "station-lan"):
+                _run(["nmcli", "connection", "down", name], check=False)
+        # "general reload" rereads conf.d: whether NetworkManager manages wlan0 is decided only by
+        # 99-unmanaged-wlan0.conf (present in AP modes). `nmcli device set wlan0 managed ...` cannot
+        # override an unmanaged-devices= line, so it is not used.
         _run(["nmcli", "general", "reload"], check=False)
         _run(["nmcli", "connection", "reload"])
         if mode == "router":
@@ -130,6 +139,14 @@ class LinuxAdapter:
             _run(["nmcli", "connection", "down", "router-wan"], check=False)
             _run(["nmcli", "--wait", "10", "connection", "up", "bridge-br0"], check=False, timeout=15.0)
             _run(["nmcli", "--wait", "10", "connection", "up", "bridge-eth0"], check=False, timeout=15.0)
+        elif mode == "station":
+            for name in ("router-wan", "bridge-br0", "bridge-eth0"):
+                _run(["nmcli", "connection", "down", name], check=False)
+            # Without a cable this fails; the health check allows that (no carrier, nothing to serve).
+            _run(["nmcli", "--wait", "10", "connection", "up", "station-lan"], check=False, timeout=20.0)
+            # Do not wait for association: the upstream network may be out of range, and a slow
+            # wait would fail the apply (and at boot throw away a correct config). Autoconnect retries.
+            _run(["nmcli", "--wait", "0", "connection", "up", "station-uplink"], check=False)
 
     def set_hostname(self, hostname: str) -> None:
         hosts = self._target(str(ETC_HOSTS_PATH))
@@ -222,6 +239,17 @@ class LinuxAdapter:
                 return True
         return False
 
+    def reconnect_uplink(self) -> None:
+        # A manual "up" is not subject to the autoconnect block NetworkManager sets after repeated
+        # handshake failures. --wait 0: the watchdog must not stall on an out-of-range network.
+        _run(["nmcli", "--wait", "0", "connection", "up", "station-uplink"], check=False)
+
+    def has_carrier(self, interface: str) -> bool:
+        try:
+            return (Path("/sys/class/net") / interface / "carrier").read_text(encoding="utf-8").strip() == "1"
+        except OSError:  # missing interface, or reading carrier of an interface that is down
+            return False
+
     def is_ap_operational(self, interface: str) -> bool:
         proc = _run(["hostapd_cli", "-i", interface, "status"], check=False)
         if proc.returncode == 0 and "state=ENABLED" in proc.stdout:
@@ -245,6 +273,31 @@ class LinuxAdapter:
     def read_iw_stations(self, interface: str) -> str:
         proc = _run(["iw", "dev", interface, "station", "dump"], check=False)
         return proc.stdout if proc.returncode == 0 else ""
+
+    def read_iw_link(self, interface: str) -> str:
+        proc = _run(["iw", "dev", interface, "link"], check=False)
+        return proc.stdout if proc.returncode == 0 else ""
+
+    def scan_wifi_raw(self, *, temporary_interface: bool) -> str:
+        """List nearby networks with NetworkManager.
+
+        In AP modes wlan0 runs hostapd, so a temporary client interface is added next to it (the chip
+        allows one managed + one AP interface). The AP briefly leaves its channel during the scan.
+        """
+        fields = ["nmcli", "-t", "-f", "SSID,CHAN,SIGNAL,SECURITY", "dev", "wifi", "list"]
+        if not temporary_interface:
+            return _run(fields + ["ifname", "wlan0", "--rescan", "yes"], timeout=30.0).stdout
+        _run(["iw", "dev", "wlan0", "interface", "add", "wscan", "type", "managed"])
+        try:
+            _run(["ip", "link", "set", "wscan", "up"])
+            deadline = time.monotonic() + 5.0
+            while "wscan" not in _run(["nmcli", "-t", "-f", "DEVICE", "dev"], check=False).stdout.split():
+                if time.monotonic() >= deadline:
+                    raise AdapterError("NetworkManager did not pick up the scan interface")
+                time.sleep(0.25)
+            return _run(fields + ["ifname", "wscan", "--rescan", "yes"], timeout=30.0).stdout
+        finally:
+            _run(["iw", "dev", "wscan", "del"], check=False)
 
     def read_dnsmasq_leases(self) -> str:
         if not self.leases_path.exists():

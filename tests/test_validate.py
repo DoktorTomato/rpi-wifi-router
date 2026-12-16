@@ -1,6 +1,6 @@
 import pytest
 
-from conftest import DEFAULT, bridge, patched, router
+from conftest import DEFAULT, bridge, patched, router, station
 from manager.core.channels import Capabilities
 from manager.core.validate import prepare, validate
 from manager.errors import ConfigError
@@ -42,8 +42,47 @@ def test_full_router_profile_is_valid():
     assert validate(doc) == []
 
 
-def test_station_is_not_supported_yet():
-    assert paths(patched({"active_mode": "station"})) == ["active_mode"]
+def uplink(**changes):
+    """Inactive station profile (router stays active): only the structure is checked."""
+    return patched({"profiles": {"station": {"uplink": changes}}})
+
+
+@pytest.mark.parametrize("doc, path", [
+    (uplink(security="wpa2-psk"), "profiles.station.uplink"),
+    (uplink(security="wep"), "profiles.station.uplink.security"),
+    (uplink(passphrase="short"), "profiles.station.uplink.passphrase"),
+    (patched({"profiles": {"station": {"nat": {"enabled": True}}}}), "profiles.station"),
+])
+def test_station_structure(doc, path):
+    assert path in paths(doc)
+
+
+def test_station_default_is_valid():
+    assert validate(station()) == []
+
+
+@pytest.mark.parametrize("doc, path", [
+    (station(uplink={"ssid": "і" * 17}), "profiles.station.uplink.ssid"),
+    (station(wan=dict(STATIC_WAN, address="192.168.77.10", gateway="192.168.77.9"),
+             lan={"dns": {"upstreams": ["1.1.1.1"]}}), "profiles.station.wan.address"),
+    (station(wan=STATIC_WAN), "profiles.station.lan.dns.upstreams"),
+    (station(lan={"dhcp": {"range_start": "192.168.77.200"}}), "profiles.station.lan.dhcp.range_start"),
+    (station(lan={"address": "192.168.77.0"}), "profiles.station.lan.address"),
+])
+def test_station_rules(doc, path):
+    assert path in paths(doc)
+
+
+def test_station_cyrillic_ssid_within_32_bytes_is_valid():
+    assert validate(station(uplink={"ssid": "і" * 11})) == []
+
+
+def test_station_ignores_ap_capability():
+    assert validate(station(), Capabilities(ap=False)) == []
+
+
+def test_station_structure_accepts_secured_uplink():
+    assert validate(uplink(security="wpa3-sae", passphrase="long-enough")) == []
 
 
 def test_inactive_profile_is_only_checked_structurally():
