@@ -1,2 +1,3 @@
-# Dedicated unprivileged system account for the Web UI service and manager socket group
+# Dedicated unprivileged system accounts for Web UI, manager socket group, and dnsmasq
 router-web -1 router-web -1 * /nonexistent /sbin/nologin - RPi Router Web UI user
+dnsmasq -1 dnsmasq -1 * /nonexistent /sbin/nologin - dnsmasq DHCP and DNS server

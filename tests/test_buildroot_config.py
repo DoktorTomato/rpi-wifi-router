@@ -50,6 +50,7 @@ def test_defconfig_enables_required_router_stack():
         "BR2_PACKAGE_NETWORK_MANAGER_CLI=y",
         "BR2_PACKAGE_HOSTAPD=y",
         "BR2_PACKAGE_DNSMASQ=y",
+        "BR2_PACKAGE_JANSSON=y",
         "BR2_PACKAGE_NFTABLES=y",
         "BR2_PACKAGE_IW=y",
         "BR2_PACKAGE_LIBCURL_CURL=y",
@@ -91,6 +92,14 @@ def test_service_overlays_align_with_manager_adapters():
     assert "conf-dir=/etc/dnsmasq.d/" in dnsmasq_conf
     assert f"dhcp-leasefile={DNSMASQ_LEASES_PATH.as_posix()}" in dnsmasq_conf
 
+    dnsmasq_unit = _read(OVERLAY_DIR / "etc" / "systemd" / "system" / "dnsmasq.service")
+    assert "ExecStart=/usr/sbin/dnsmasq --keep-in-foreground" in dnsmasq_unit
+    assert "--user=dnsmasq" in dnsmasq_unit
+    assert "ExecReload=/bin/kill -HUP $MAINPID" in dnsmasq_unit
+
+    dnsmasq_tmpfiles = _read(OVERLAY_DIR / "etc" / "tmpfiles.d" / "dnsmasq.conf")
+    assert "/var/lib/misc" in dnsmasq_tmpfiles and "dnsmasq" in dnsmasq_tmpfiles
+
     hostapd_unit = _read(OVERLAY_DIR / "etc" / "systemd" / "system" / "hostapd.service")
     assert "EnvironmentFile=-/etc/default/hostapd" in hostapd_unit
     assert "Type=forking" in hostapd_unit
@@ -110,6 +119,11 @@ def test_service_overlays_align_with_manager_adapters():
 def test_users_table_and_package_mk_align_with_systemd_units():
     users = _read(BOARD_DIR / "users.txt")
     assert re.search(r"^router-web\s+", users, re.MULTILINE)
+    assert re.search(r"^dnsmasq\s+", users, re.MULTILINE)
+
+    linux_frag = _read(BOARD_DIR / "linux.fragment")
+    assert "CONFIG_NF_TABLES_ARP=y" in linux_frag
+    assert "CONFIG_NFT_FIB_INET=y" in linux_frag
 
     pkg_mk = _read(BR_ROOT / "package" / "rpi-wifi-router" / "rpi-wifi-router.mk")
     assert "RPI_WIFI_ROUTER_SOURCE =" in pkg_mk
