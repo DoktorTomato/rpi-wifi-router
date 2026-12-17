@@ -104,6 +104,17 @@ def test_service_overlays_align_with_manager_adapters():
     assert "EnvironmentFile=-/etc/default/hostapd" in hostapd_unit
     assert "Type=forking" in hostapd_unit
     assert "/usr/sbin/hostapd -B" in hostapd_unit
+    assert "/usr/sbin/iw dev wlan0 set power_save off" in hostapd_unit
+
+    nm_conf = _read(OVERLAY_DIR / "etc" / "NetworkManager" / "NetworkManager.conf")
+    assert "rc-manager=file" in nm_conf
+
+    brcm_modprobe = _read(OVERLAY_DIR / "etc" / "modprobe.d" / "brcmfmac.conf")
+    assert "roamoff=1" in brcm_modprobe
+    assert "feature_disable=0x82000" in brcm_modprobe
+
+    post_build = _read(BOARD_DIR / "post-build.sh")
+    assert 'rm -f "${TARGET_DIR}/etc/resolv.conf"' in post_build
 
     nft_unit = _read(OVERLAY_DIR / "etc" / "systemd" / "system" / "nftables.service")
     assert "ExecStart=/usr/sbin/nft -f /etc/nftables.conf" in nft_unit

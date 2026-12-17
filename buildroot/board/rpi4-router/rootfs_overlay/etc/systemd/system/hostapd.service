@@ -8,7 +8,9 @@ Type=forking
 PIDFile=/run/hostapd.pid
 Environment=DAEMON_CONF=/etc/hostapd/hostapd.conf
 EnvironmentFile=-/etc/default/hostapd
+ExecStartPre=-/usr/sbin/iw dev wlan0 set power_save off
 ExecStart=/usr/sbin/hostapd -B -P /run/hostapd.pid $DAEMON_CONF
+ExecStartPost=-/usr/sbin/iw dev wlan0 set power_save off
 Restart=on-failure
 RestartSec=2
 

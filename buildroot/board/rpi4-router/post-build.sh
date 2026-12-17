@@ -22,7 +22,8 @@ ensure_usr_sbin() {
 
 for required_bin in nft ip hostapd hostapd_cli dnsmasq nmcli iw rfkill sysctl ss; do
     if [ "${required_bin}" = "nft" ] || [ "${required_bin}" = "ip" ] || \
-       [ "${required_bin}" = "hostapd" ] || [ "${required_bin}" = "rfkill" ]; then
+       [ "${required_bin}" = "hostapd" ] || [ "${required_bin}" = "rfkill" ] || \
+       [ "${required_bin}" = "iw" ]; then
         ensure_usr_sbin "${required_bin}"
     else
         if [ ! -e "${TARGET_DIR}/usr/sbin/${required_bin}" ] && [ ! -e "${TARGET_DIR}/usr/bin/${required_bin}" ]; then
@@ -155,5 +156,11 @@ EOF
     chmod 0644 "${SSHD_DROPIN}"
 fi
 
-# 5. Remove empty default /etc/nftables.conf if upstream installed one; manager renders it on boot
+# 6. Replace Buildroot's dangling /etc/resolv.conf -> ../tmp/resolv.conf symlink
+#    with a regular file so NetworkManager (rc-manager=file) populates WAN DNS for dnsmasq.
+rm -f "${TARGET_DIR}/etc/resolv.conf"
+: > "${TARGET_DIR}/etc/resolv.conf"
+chmod 0644 "${TARGET_DIR}/etc/resolv.conf"
+
+# 7. Remove empty default /etc/hostapd.conf if upstream installed one; manager renders it on boot
 rm -f "${TARGET_DIR}/etc/hostapd.conf"
