@@ -2,6 +2,7 @@ import catSuitImg from "../assets/sprites/cat_suit.png";
 import chickenImg from "../assets/sprites/chicken.png";
 import chickenAngryImg from "../assets/sprites/chicken_angry.png";
 import chickenThumbsUpImg from "../assets/sprites/chicken_thumbs_up.png";
+import chickenWizardImg from "../assets/sprites/chicken_wizard.png";
 import pigHackerImg from "../assets/sprites/pig_hacker.png";
 import poodleTiredImg from "../assets/sprites/poodle_tired.png";
 import pugImg from "../assets/sprites/pug.png";
@@ -15,6 +16,7 @@ export const MASCOT_SRCS = {
   chicken: chickenImg,
   chicken_thumbs_up: chickenThumbsUpImg,
   chicken_angry: chickenAngryImg,
+  chicken_wizard: chickenWizardImg,
   poodle_tired: poodleTiredImg,
 } as const;
 
@@ -23,11 +25,13 @@ export type MascotName = keyof typeof MASCOT_SRCS;
 export function Mascot({
   name,
   size = 48,
+  wide = false,
   alt = "",
   className = "",
 }: {
   name: MascotName;
   size?: number;
+  wide?: boolean;
   alt?: string;
   className?: string;
 }) {
@@ -37,7 +41,7 @@ export function Mascot({
       alt={alt}
       aria-hidden={alt === ""}
       draggable={false}
-      style={{ width: size, height: size }}
+      style={wide ? { height: size, width: "auto" } : { width: size, height: size }}
       className={`shrink-0 select-none object-contain ${className}`}
     />
   );

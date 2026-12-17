@@ -289,7 +289,7 @@ export function SystemPage() {
           <SectionCard
             title="Quick Setup Wizard"
             description="Re-run the guided setup flow at any time."
-            icon={<Mascot name="pug_glasses" size={68} />}
+            icon={<Mascot name="chicken_wizard" size={72} wide />}
           >
             <p className="text-sm text-slate-600">
               Walk through operation mode, Wi-Fi SSID &amp; passphrase, and LAN/management addressing step by step.

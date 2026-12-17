@@ -312,8 +312,8 @@ export function SetupWizardPage() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
-      <div className="flex items-center gap-4">
-        <Mascot name="pug_glasses" size={84} />
+      <div className="flex flex-wrap items-center gap-4">
+        <Mascot name="chicken_wizard" size={92} wide />
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Quick Setup Wizard</h1>
           <p className="text-sm text-slate-500">

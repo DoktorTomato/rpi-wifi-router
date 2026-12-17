@@ -89,7 +89,7 @@ export function DashboardPage() {
       {status.needs_setup && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4">
           <div className="flex items-center gap-4">
-            <Mascot name="pug_glasses" size={76} />
+            <Mascot name="chicken_wizard" size={80} wide />
             <div>
               <h2 className="text-sm font-semibold text-indigo-950">Finish initial router setup</h2>
               <p className="mt-0.5 text-xs text-indigo-800">
