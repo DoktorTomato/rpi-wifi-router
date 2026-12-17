@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, RotateCcw } from "lucide-react";
+import { Check, RotateCcw } from "lucide-react";
 import { ApiClientError, api } from "../api/client";
 import type { PendingConfirmInfo } from "../api/types";
 import { useStatus } from "../context/StatusContext";
 import { useToast } from "../context/ToastContext";
 import { formatUptime, riskLabel } from "../utils/format";
+import { Mascot } from "./Mascot";
 
 export function PendingConfirmBanner({ pending }: { pending: PendingConfirmInfo }) {
   const { refreshStatus } = useStatus();
@@ -60,10 +61,8 @@ export function PendingConfirmBanner({ pending }: { pending: PendingConfirmInfo 
   return (
     <div className="sticky top-0 z-30 border-b border-amber-300 bg-amber-50/95 backdrop-blur-sm">
       <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <div className="flex items-start gap-3">
-          <div className="mt-0.5 rounded-lg bg-amber-100 p-2 text-amber-800">
-            <AlertTriangle className="h-5 w-5" />
-          </div>
+        <div className="flex items-center gap-3.5">
+          <Mascot name="poodle_tired" size={72} />
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm font-semibold text-amber-950">

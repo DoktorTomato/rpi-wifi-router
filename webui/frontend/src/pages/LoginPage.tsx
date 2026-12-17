@@ -1,7 +1,8 @@
 import React, { useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
-import { Eye, EyeOff, Info, Lock, Router } from "lucide-react";
+import { Eye, EyeOff, Info, Lock } from "lucide-react";
 import { ApiClientError } from "../api/client";
+import { KeksikLogo, Mascot } from "../components/Mascot";
 import { useAuth } from "../context/AuthContext";
 
 export function LoginPage() {
@@ -34,10 +35,8 @@ export function LoginPage() {
     <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-12">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-lg">
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-sm">
-            <Router className="h-6 w-6" />
-          </div>
-          <h1 className="mt-4 text-xl font-bold text-slate-900">RPi Wi-Fi Router</h1>
+          <KeksikLogo size={124} />
+          <h1 className="mt-3 text-xl font-bold text-slate-900">Keksik-Router</h1>
           <p className="mt-1 text-sm text-slate-500">Sign in to manage network settings and status</p>
         </div>
 
@@ -84,8 +83,9 @@ export function LoginPage() {
           </div>
 
           {error && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
-              {error}
+            <div className="flex items-center gap-3 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+              <Mascot name="pig_hacker" size={52} />
+              <span>{error}</span>
             </div>
           )}
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Eye, EyeOff, Save, Wifi } from "lucide-react";
 import { api } from "../api/client";
 import type { CapabilitiesResponse, ConfigGetResponse } from "../api/types";
+import { Mascot } from "../components/Mascot";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { Field, SectionCard, StatusPill, ValidationSummary, inputClass } from "../components/ui";
 import { useStatus } from "../context/StatusContext";
@@ -183,8 +184,8 @@ export function WifiPage() {
           }
         >
           {selectedUsesDefaultPsk && (
-            <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div className="mb-5 flex items-center gap-3.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+              <Mascot name="pig_hacker" size={68} />
               <p>
                 The <span className="font-semibold capitalize">{selectedProfile}</span> profile still uses the factory
                 default Wi-Fi passphrase (<code className="font-mono">rpi-router-setup</code>). Enter a new passphrase

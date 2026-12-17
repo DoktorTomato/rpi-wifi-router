@@ -1,5 +1,6 @@
 import { ExternalLink, Loader2, Wifi } from "lucide-react";
 import { useStatus } from "../context/StatusContext";
+import { Mascot } from "./Mascot";
 
 export function ReconnectModal() {
   const { reconnectHint, clearReconnectWatch, refreshStatus } = useStatus();
@@ -8,13 +9,14 @@ export function ReconnectModal() {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-            <Loader2 className="h-6 w-6 animate-spin" />
-          </div>
+        <div className="flex items-center gap-4">
+          <Mascot name="poodle_tired" size={84} />
           <div>
             <h3 className="text-base font-semibold text-slate-900">{reconnectHint.title}</h3>
-            <p className="text-xs text-slate-500">Waiting for router connectivity to return...</p>
+            <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+              Waiting for router connectivity to return...
+            </p>
           </div>
         </div>
 

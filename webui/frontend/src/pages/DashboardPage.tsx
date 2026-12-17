@@ -7,9 +7,9 @@ import {
   Laptop,
   RefreshCw,
   Server,
-  Sparkles,
   Wifi,
 } from "lucide-react";
+import { Mascot, type MascotName } from "../components/Mascot";
 import { SectionCard, StatusPill } from "../components/ui";
 import { useStatus } from "../context/StatusContext";
 import {
@@ -24,8 +24,9 @@ export function DashboardPage() {
 
   if (!status) {
     return (
-      <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
-        <p className="text-sm font-medium text-slate-700">
+      <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-white p-8 text-center">
+        <Mascot name={statusError ? "poodle_tired" : "chicken"} size={statusError ? 112 : 96} />
+        <p className="mt-3 text-sm font-medium text-slate-700">
           {statusError ? `Could not load status: ${statusError}` : "Loading router telemetry..."}
         </p>
         <button
@@ -41,15 +42,32 @@ export function DashboardPage() {
   }
 
   const serviceEntries = Object.entries(status.services);
+  const hasFailedService = serviceEntries.some(
+    ([, state]) =>
+      state !== "active" &&
+      state !== "inactive" &&
+      state !== "dead" &&
+      state !== "activating" &&
+      state !== "reloading",
+  );
+  const moodMascot: MascotName =
+    statusError || status.pending_confirm
+      ? "poodle_tired"
+      : !status.wan.has_ip || hasFailedService || (status.warnings?.length ?? 0) > 0
+        ? "chicken_angry"
+        : "chicken_thumbs_up";
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Dashboard</h1>
-          <p className="mt-0.5 text-sm text-slate-500">
-            Live telemetry from network interfaces, Wi-Fi stations, DHCP leases, and services.
-          </p>
+        <div className="flex items-center gap-4">
+          <Mascot name={moodMascot} size={84} />
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">Dashboard</h1>
+            <p className="mt-0.5 text-sm text-slate-500">
+              Live telemetry from network interfaces, Wi-Fi stations, DHCP leases, and services.
+            </p>
+          </div>
         </div>
         <div className="flex items-center gap-3">
           {lastUpdated && (
@@ -70,10 +88,8 @@ export function DashboardPage() {
 
       {status.needs_setup && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4">
-          <div className="flex items-start gap-3">
-            <div className="rounded-lg bg-indigo-600 p-2 text-white">
-              <Sparkles className="h-5 w-5" />
-            </div>
+          <div className="flex items-center gap-4">
+            <Mascot name="pug_glasses" size={76} />
             <div>
               <h2 className="text-sm font-semibold text-indigo-950">Finish initial router setup</h2>
               <p className="mt-0.5 text-xs text-indigo-800">
@@ -264,7 +280,10 @@ export function DashboardPage() {
                   {status.clients.length === 0 ? (
                     <tr>
                       <td colSpan={4} className="py-6 text-center text-slate-500">
-                        No clients connected right now.
+                        <div className="flex flex-col items-center gap-2">
+                          <Mascot name="chicken" size={88} />
+                          <span>No clients connected right now.</span>
+                        </div>
                       </td>
                     </tr>
                   ) : (

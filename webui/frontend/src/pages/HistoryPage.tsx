@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Eye, FileText, History as HistoryIcon, RefreshCw, RotateCcw, X } from "lucide-react";
 import { ApiClientError, api } from "../api/client";
 import type { AuditEntry, SnapshotDetail, SnapshotSummary } from "../api/types";
+import { Mascot } from "../components/Mascot";
 import { SectionCard, StatusPill } from "../components/ui";
 import { useStatus } from "../context/StatusContext";
 import { useToast } from "../context/ToastContext";
@@ -103,11 +104,14 @@ export function HistoryPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">History &amp; Audit</h1>
-          <p className="mt-0.5 text-sm text-slate-500">
-            Inspect saved configuration snapshots, roll back to a previous version, or review audit events.
-          </p>
+        <div className="flex items-center gap-4">
+          <Mascot name="cat_suit" size={80} />
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">History &amp; Audit</h1>
+            <p className="mt-0.5 text-sm text-slate-500">
+              Inspect saved configuration snapshots, roll back to a previous version, or review audit events.
+            </p>
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
@@ -167,7 +171,10 @@ export function HistoryPage() {
                 ) : snapshots.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="py-8 text-center text-slate-500">
-                      No snapshots found.
+                      <div className="flex flex-col items-center gap-2">
+                        <Mascot name="chicken" size={88} />
+                        <span>No snapshots found.</span>
+                      </div>
                     </td>
                   </tr>
                 ) : (
@@ -239,7 +246,10 @@ export function HistoryPage() {
                 {auditEntries.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="py-8 text-center text-slate-500">
-                      No audit entries recorded yet.
+                      <div className="flex flex-col items-center gap-2">
+                        <Mascot name="chicken" size={88} />
+                        <span>No audit entries recorded yet.</span>
+                      </div>
                     </td>
                   </tr>
                 ) : (
@@ -287,13 +297,16 @@ export function HistoryPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900">
-                  Snapshot v{inspected.id} ({inspected.active_mode})
-                </h3>
-                <p className="text-xs text-slate-500">
-                  {formatTimestamp(inspected.created_at)} · Secrets masked (psk_set)
-                </p>
+              <div className="flex items-center gap-3.5">
+                <Mascot name="pug_glasses" size={68} />
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Snapshot v{inspected.id} ({inspected.active_mode})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {formatTimestamp(inspected.created_at)} · Secrets masked (psk_set)
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
@@ -316,7 +329,10 @@ export function HistoryPage() {
       {confirmRestore && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <h3 className="text-base font-semibold text-slate-900">Restore Snapshot v{confirmRestore.id}?</h3>
+            <div className="flex items-center gap-3.5">
+              <Mascot name="cat_suit" size={72} />
+              <h3 className="text-base font-semibold text-slate-900">Restore Snapshot v{confirmRestore.id}?</h3>
+            </div>
             <p className="mt-2 text-sm text-slate-600">
               This will restore all profiles (including their stored Wi-Fi passphrases) and switch mode to{" "}
               <strong className="capitalize">{confirmRestore.active_mode}</strong>. If the rollback modifies the

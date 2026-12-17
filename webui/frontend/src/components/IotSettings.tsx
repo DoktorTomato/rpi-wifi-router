@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import type { CapabilityFlag, IotConfig, RouterStatus, ValidationProblem } from "../api/types";
 import { problemFor } from "../utils/format";
+import { Mascot } from "./Mascot";
 import { Field, SectionCard, StatusPill, inputClass } from "./ui";
 
 const BASE = "profiles.router.iot";
@@ -76,6 +77,7 @@ export function IotSettings({
     <SectionCard
       title="IoT Network Isolation"
       description="A second password for the same Wi-Fi network, for devices that should only reach the internet."
+      icon={<Mascot name="pig_hacker" size={72} />}
       badge={
         !live?.enabled ? (
           <StatusPill tone="slate">Off</StatusPill>

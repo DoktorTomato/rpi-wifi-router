@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { AlertTriangle, ShieldAlert, X } from "lucide-react";
+import { AlertTriangle, X } from "lucide-react";
 import { riskLabel } from "../utils/format";
+import { Mascot } from "./Mascot";
 
 export interface RiskConfirmModalProps {
   open: boolean;
@@ -33,10 +34,8 @@ export function RiskConfirmModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
       <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="rounded-lg bg-amber-100 p-2 text-amber-700">
-              <ShieldAlert className="h-5 w-5" />
-            </div>
+          <div className="flex items-center gap-3.5">
+            <Mascot name="chicken_angry" size={76} />
             <div>
               <h3 className="text-base font-semibold text-slate-900">{title}</h3>
               <p className="text-xs text-slate-500">Commit-confirm rollback protection will activate</p>

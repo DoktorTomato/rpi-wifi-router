@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useState } from "react";
-import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
+import { X } from "lucide-react";
+import { Mascot } from "../components/Mascot";
 
 type ToastKind = "success" | "error" | "info";
 
@@ -49,9 +50,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                   : "border-slate-200 bg-white text-slate-900"
             }`}
           >
-            {t.kind === "success" && <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />}
-            {t.kind === "error" && <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />}
-            {t.kind === "info" && <Info className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />}
+            {t.kind === "success" && <Mascot name="chicken_thumbs_up" size={52} />}
+            {t.kind === "error" && <Mascot name="chicken_angry" size={52} />}
+            {t.kind === "info" && <Mascot name="chicken" size={52} />}
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold">{t.title}</p>
               {t.detail && <p className="mt-0.5 text-xs text-slate-600">{t.detail}</p>}

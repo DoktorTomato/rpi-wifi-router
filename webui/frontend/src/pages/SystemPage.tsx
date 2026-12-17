@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AlertOctagon, KeyRound, Save, Sparkles } from "lucide-react";
+import { KeyRound, Save, Sparkles } from "lucide-react";
 import { ApiClientError, api } from "../api/client";
 import type { ConfigGetResponse } from "../api/types";
+import { Mascot } from "../components/Mascot";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { Field, SectionCard, ValidationSummary, inputClass } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -139,11 +140,14 @@ export function SystemPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">System</h1>
-        <p className="mt-0.5 text-sm text-slate-500">
-          Global router settings, Web UI administrator credentials, and factory recovery.
-        </p>
+      <div className="flex items-center gap-4">
+        <Mascot name="cat_suit" size={80} />
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">System</h1>
+          <p className="mt-0.5 text-sm text-slate-500">
+            Global router settings, Web UI administrator credentials, and factory recovery.
+          </p>
+        </div>
       </div>
 
       <ValidationSummary problems={workflow.problems} />
@@ -227,6 +231,7 @@ export function SystemPage() {
           <SectionCard
             title="Web UI Admin Password"
             description="Stored hashed (scrypt) in the unprivileged router-web state directory."
+            icon={<Mascot name="pig_hacker" size={68} />}
             badge={<KeyRound className="h-4 w-4 text-slate-400" />}
           >
             <div className="space-y-4">
@@ -284,6 +289,7 @@ export function SystemPage() {
           <SectionCard
             title="Quick Setup Wizard"
             description="Re-run the guided setup flow at any time."
+            icon={<Mascot name="pug_glasses" size={68} />}
           >
             <p className="text-sm text-slate-600">
               Walk through operation mode, Wi-Fi SSID &amp; passphrase, and LAN/management addressing step by step.
@@ -298,8 +304,8 @@ export function SystemPage() {
           </SectionCard>
 
           <section className="rounded-xl border border-rose-200 bg-white shadow-xs">
-            <div className="flex items-center gap-2.5 border-b border-rose-100 px-5 py-4">
-              <AlertOctagon className="h-5 w-5 text-rose-600" />
+            <div className="flex items-center gap-3.5 border-b border-rose-100 px-5 py-4">
+              <Mascot name="chicken_angry" size={72} />
               <div>
                 <h2 className="text-base font-semibold text-rose-950">Danger Zone: Factory Reset</h2>
                 <p className="text-xs text-rose-700">Immediate reset — bypasses commit-confirm</p>
@@ -327,7 +333,10 @@ export function SystemPage() {
       {resetOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-6 shadow-2xl">
-            <h3 className="text-base font-bold text-rose-950">Confirm Factory Reset</h3>
+            <div className="flex items-center gap-3.5">
+              <Mascot name="chicken_angry" size={84} />
+              <h3 className="text-base font-bold text-rose-950">Confirm Factory Reset</h3>
+            </div>
             <p className="mt-2 text-sm text-slate-600">
               All active network rules, Wi-Fi settings, DHCP reservations, port forwards, and your Web UI admin
               password will be reset immediately. This cannot be undone by commit-confirm.

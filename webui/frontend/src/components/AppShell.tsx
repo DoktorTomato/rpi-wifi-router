@@ -2,12 +2,10 @@ import React, { useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import {
   Activity,
-  AlertTriangle,
   History,
   LogOut,
   Menu,
   Network,
-  Router,
   Settings,
   Sparkles,
   Wifi,
@@ -16,6 +14,7 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useStatus } from "../context/StatusContext";
 import { formatUptime } from "../utils/format";
+import { KeksikLogo, Mascot } from "./Mascot";
 import { PendingConfirmBanner } from "./PendingConfirmBanner";
 import { ReconnectModal } from "./ReconnectModal";
 import { StatusPill } from "./ui";
@@ -41,12 +40,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const navContent = (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2.5 border-b border-slate-200 px-5 py-4">
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
-          <Router className="h-5 w-5" />
-        </div>
+      <div className="flex items-center gap-3 border-b border-slate-200 px-4 py-3.5">
+        <KeksikLogo size={64} />
         <div>
-          <p className="text-sm font-bold text-slate-900">RPi Router</p>
+          <p className="text-base font-bold text-slate-900">Keksik-Router</p>
           <p className="text-xs text-slate-500">Network Console</p>
         </div>
       </div>
@@ -184,8 +181,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {status?.using_default_passphrase && !status.pending_confirm && (
           <div className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 sm:px-6">
             <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+              <div className="flex items-center gap-3">
+                <Mascot name="pig_hacker" size={52} />
                 <span>
                   This router is still using the factory default Wi-Fi passphrase. Complete Quick Setup or change the passphrase to secure your network.
                 </span>

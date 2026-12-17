@@ -12,10 +12,10 @@ import {
   Radio,
   Router as RouterIcon,
   ShieldCheck,
-  Sparkles,
 } from "lucide-react";
 import { ApiClientError, api } from "../api/client";
 import type { CapabilitiesResponse, ConfigGetResponse, ValidateResponse } from "../api/types";
+import { Mascot } from "../components/Mascot";
 import { Field, SectionCard, StatusPill, ValidationSummary, inputClass } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useStatus } from "../context/StatusContext";
@@ -312,10 +312,8 @@ export function SetupWizardPage() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
-      <div className="flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white">
-          <Sparkles className="h-5 w-5" />
-        </div>
+      <div className="flex items-center gap-4">
+        <Mascot name="pug_glasses" size={84} />
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Quick Setup Wizard</h1>
           <p className="text-sm text-slate-500">
@@ -408,9 +406,12 @@ export function SetupWizardPage() {
                 </div>
               </>
             ) : (
-              <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900">
-                Your Web UI admin password is already configured. Click Next to continue, or change it later in System settings.
-              </p>
+              <div className="flex items-center gap-3.5 rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900">
+                <Mascot name="chicken_thumbs_up" size={68} />
+                <p>
+                  Your Web UI admin password is already configured. Click Next to continue, or change it later in System settings.
+                </p>
+              </div>
             )}
 
             {adminPwError && (
