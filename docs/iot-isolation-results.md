@@ -1,7 +1,5 @@
 # IoT isolation feasibility on Pi 4 onboard Wi-Fi: results
 
-Date: 2026-12-15. Tested by Claude Code over SSH on `eth0`.
-
 **Verdict: enforced IoT isolation works on the onboard Wi-Fi, with one SSID and two passwords.** No USB adapter, kernel change or new package is needed. It depends on two firmware settings that hostapd cannot set on this kernel.
 
 **Clients.** Laptop: ThinkPad T14 (Linux), joined with the IoT password. Phone: Samsung S25 Ultra, joined with the main password. The laptop ran a loop that pinged the phone, the Pi and 1.1.1.1 and tried the Pi's ports, and sent each result to the Pi. The Pi counted the same packets with nftables and a small Python sniffer (`tcpdump` is not installed).
